@@ -82,11 +82,11 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
     Ok(Cmd::Capture(a))
 }
 
-/// Tiny window with the message and OK. Failing to open it is not worth another error.
+/// Tiny window with the message and OK. If it cannot open, only stderr gets the reason.
 fn show_error(msg: &str) {
     let msg = msg.to_owned();
     let viewport = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([440.0, 140.0]).with_resizable(false);
-    let _ = eframe::run_ui_native("snip", eframe::NativeOptions { viewport, ..Default::default() }, move |ui, _| {
+    let res = eframe::run_ui_native("snip", eframe::NativeOptions { viewport, ..Default::default() }, move |ui, _| {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.label(&msg);
             ui.add_space(8.0);
@@ -95,6 +95,9 @@ fn show_error(msg: &str) {
             }
         });
     });
+    if let Err(e) = res {
+        eprintln!("snip: could not show the error window: {e}");
+    }
 }
 
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
@@ -131,6 +134,7 @@ fn run_capture(args: Args) -> ExitCode {
             eprintln!("snip: capture returned an empty monitor area");
             return ExitCode::from(EXIT_CAPTURE);
         };
+        drop(shot); // the whole-desktop image is not needed through the clipboard linger
         let vp = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([900.0, 600.0]);
         (app::App::editor(img, &cfg, &mut out, &mut clip), vp)
     } else {
@@ -144,9 +148,11 @@ fn run_capture(args: Args) -> ExitCode {
     // No persistence: eframe's `persistence` feature is off, so nothing is written.
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let res = eframe::run_native("snip", opts, Box::new(|_cc| Ok(Box::new(app))));
+    if let Err(e) = &res {
+        eprintln!("snip: could not start the window: {e}"); // before the linger, which can block for a long time
+    }
     clip.wait_exit(cfg.clipboard_linger_max_mins);
-    if let Err(e) = res {
-        eprintln!("snip: could not start the window: {e}");
+    if res.is_err() {
         return ExitCode::from(EXIT_UI);
     }
     ExitCode::from(out.exit)
