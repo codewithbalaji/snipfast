@@ -47,7 +47,7 @@ pub fn rect_from_drag(a: [f32; 2], b: [f32; 2], mon: &MonRect) -> Option<PxRect>
     Some(PxRect { x, y, w, h })
 }
 
-/// Crop the selection out of the shot. Free: bbox crop + alpha 0 outside the polygon (anti-aliased via tiny-skia Mask).
+/// Crop the selection out of the shot. Free: bbox crop + RGBA zeroed outside the polygon (anti-aliased via tiny-skia Mask).
 /// None if degenerate (Free with < 3 points or bbox < 2 px) or the area lies outside the image.
 pub fn cut(shot: &Shot, mon: &MonRect, sel: &Selection) -> Option<RgbaImage> {
     let (iw, ih) = shot.image.dimensions();
@@ -93,13 +93,16 @@ fn apply_free_mask(img: &mut RgbaImage, poly: &[[f32; 2]], origin: [u32; 2]) {
     pb.close();
     let (Some(path), Some(mut mask)) = (pb.finish(), Mask::new(w, h)) else {
         // Unbuildable polygon: expose nothing rather than the whole crop.
-        img.pixels_mut().for_each(|p| p.0[3] = 0);
+        img.pixels_mut().for_each(|p| p.0 = [0, 0, 0, 0]);
         return;
     };
     let t = Transform::from_translate(-(origin[0] as f32), -(origin[1] as f32));
     mask.fill_path(&path, FillRule::Winding, true, t);
     for (px, m) in img.pixels_mut().zip(mask.data()) {
         px.0[3] = ((px.0[3] as u32 * *m as u32 + 127) / 255) as u8;
+        if px.0[3] == 0 {
+            px.0 = [0, 0, 0, 0]; // fully cut away: do not leave the hidden colour behind (privacy)
+        }
     }
 }
 
@@ -168,7 +171,7 @@ mod tests {
         let img = cut(&s, &mon, &Selection::Free(poly)).unwrap();
         assert_eq!(img.dimensions(), (40, 40));
         assert_eq!(img.get_pixel(5, 5).0[3], 255, "inside");
-        assert_eq!(img.get_pixel(35, 35).0[3], 0, "outside");
+        assert_eq!(img.get_pixel(35, 35).0, [0, 0, 0, 0], "outside: colour wiped too");
         // Colour is untouched inside.
         assert_eq!(img.get_pixel(5, 5).0[..3], [25, 25, 7]);
     }
