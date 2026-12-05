@@ -23,13 +23,13 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
     if !should_delete(&meta, started) {
         // Symlink, FIFO, device or stale file: never read it, never delete it.
-        eprintln!("snip: portal returned an unexpected file {}; not reading or deleting it", path.display());
+        eprintln!("snip: portal returned an unexpected file; not reading or deleting it");
         return Err(CaptureError::Failed("The desktop portal returned an unexpected file.".into()));
     }
     let bytes = read_capped(&path);
     // Delete before decoding, whatever the read result was: the file holds the user's screen.
     if let Err(e) = std::fs::remove_file(&path) {
-        eprintln!("snip: could not delete portal temp file {}: {e}", path.display());
+        eprintln!("snip: could not delete the portal temp file: {e}");
     }
     let bytes = bytes
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
@@ -110,6 +110,7 @@ mod tests {
     #[test]
     fn map_error_cancel_denied_and_no_portal() {
         assert!(matches!(map_error(Error::Response(ResponseError::Cancelled)), CaptureError::Cancelled));
+        assert!(matches!(map_error(Error::Portal(PortalError::Cancelled("x".into()))), CaptureError::Cancelled));
         match map_error(Error::Response(ResponseError::Other)) {
             CaptureError::Failed(m) => assert!(m.contains("permission denied")),
             _ => panic!("Other must be a failure"),
