@@ -21,14 +21,15 @@ pub fn capture() -> Result<Shot, CaptureError> {
     })?;
     let meta = std::fs::symlink_metadata(&path)
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
-    let bytes = std::fs::read(&path);
+    if !should_delete(&meta, started) {
+        // Symlink, FIFO, device or stale file: never read it, never delete it.
+        eprintln!("snip: portal returned an unexpected file {}; not reading or deleting it", path.display());
+        return Err(CaptureError::Failed("The desktop portal returned an unexpected file.".into()));
+    }
+    let bytes = read_capped(&path);
     // Delete before decoding, whatever the read result was: the file holds the user's screen.
-    if should_delete(&meta, started) {
-        if let Err(e) = std::fs::remove_file(&path) {
-            eprintln!("snip: could not delete portal temp file {}: {e}", path.display());
-        }
-    } else {
-        eprintln!("snip: portal returned an unexpected file {}; not deleting it", path.display());
+    if let Err(e) = std::fs::remove_file(&path) {
+        eprintln!("snip: could not delete portal temp file {}: {e}", path.display());
     }
     let bytes = bytes
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
@@ -38,6 +39,18 @@ pub fn capture() -> Result<Shot, CaptureError> {
     // Wayland gives one image without geometry until M3.
     let full = MonRect { x: 0, y: 0, w: image.width(), h: image.height() };
     Ok(Shot { image, monitors: vec![full] })
+}
+
+/// Read at most 256 MiB, and only if the opened handle is a regular file (closes the check-then-open gap).
+fn read_capped(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let f = std::fs::File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let mut buf = Vec::new();
+    f.take(256 << 20).read_to_end(&mut buf)?;
+    Ok(buf)
 }
 
 fn map_error(e: Error) -> CaptureError {
@@ -106,6 +119,19 @@ mod tests {
             CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
             _ => panic!("a dead bus must be a failure"),
         }
+        match map_error(Error::Zbus(zbus::Error::Address("bad".into()))) {
+            CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
+            _ => panic!("a bad bus address must be a failure"),
+        }
+    }
+
+    #[test]
+    fn read_capped_reads_files_and_refuses_directories() {
+        let f = std::env::temp_dir().join(format!("snip-test-{}-cap", std::process::id()));
+        std::fs::write(&f, b"abc").unwrap();
+        assert_eq!(read_capped(&f).unwrap(), b"abc");
+        std::fs::remove_file(&f).unwrap();
+        assert!(read_capped(&std::env::temp_dir()).is_err());
     }
 
     #[test]
