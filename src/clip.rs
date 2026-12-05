@@ -43,6 +43,14 @@ fn set_image(data: ImageData<'static>, history: bool) -> Result<(), String> {
 }
 
 impl Clip {
+    /// Track a new serving thread. Errors from older, ended copies are dropped: they must not mark this one failed.
+    #[cfg(target_os = "linux")]
+    fn start(&mut self, h: Serving) {
+        drain_finished(&mut self.serving, &mut self.failed);
+        self.failed = None;
+        self.serving.push(h);
+    }
+
     /// Linux: starts a serving thread and returns at once. Earlier threads stay in the list: arboard may end either
     /// one first when we set again in-process, and `wait_exit` must join whichever still serves.
     /// Failures show up later through `take_error`.
@@ -50,8 +58,7 @@ impl Clip {
         let data = image_data(img);
         #[cfg(target_os = "linux")]
         {
-            drain_finished(&mut self.serving, &mut self.failed);
-            self.serving.push(std::thread::spawn(move || set_image(data, history)));
+            self.start(std::thread::spawn(move || set_image(data, history)));
             Ok(())
         }
         #[cfg(windows)]
@@ -169,6 +176,20 @@ mod tests {
             drop(tx);
             let h = serving.pop().unwrap();
             assert!(join_within(h, Some(Duration::from_secs(5))).is_some());
+        }
+
+        #[test]
+        fn start_drops_an_older_copys_error() {
+            let bad = std::thread::spawn(|| Err("old".to_string()));
+            while !bad.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut clip = Clip { serving: vec![bad], failed: None };
+            let (tx, rx) = mpsc::channel::<()>();
+            clip.start(std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())));
+            assert_eq!((clip.serving.len(), clip.take_error()), (1, None));
+            drop(tx);
+            clip.wait_exit(1);
         }
 
         #[test]
