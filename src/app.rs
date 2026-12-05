@@ -1,5 +1,6 @@
 //! One root viewport, two stages: the frozen overlay, then (same window, morphed) the editor.
 use crate::Mode;
+use crate::clip::Clip;
 use crate::config::Config;
 use crate::editor::{self, EditorState};
 use crate::overlay::{self, OverlayResult, OverlayState};
@@ -15,6 +16,7 @@ pub struct App<'a> {
     stage: Stage,
     cfg: &'a Config,
     out: &'a mut Outcome,
+    clip: &'a mut Clip,
 }
 
 enum Stage {
@@ -24,14 +26,14 @@ enum Stage {
 }
 
 impl<'a> App<'a> {
-    pub fn overlay(shot: Shot, mon: MonRect, mode: Mode, cfg: &'a Config, out: &'a mut Outcome) -> Self {
-        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out }
+    pub fn overlay(shot: Shot, mon: MonRect, mode: Mode, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out, clip }
     }
 
     /// `--mode full`: no overlay, the editor opens directly (R7).
-    pub fn editor(img: image::RgbaImage, cfg: &'a Config, out: &'a mut Outcome) -> Self {
+    pub fn editor(img: image::RgbaImage, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         out.exit = 0;
-        App { stage: Stage::Editor(EditorState::new(img, cfg)), cfg, out }
+        App { stage: Stage::Editor(EditorState::new(img, cfg, clip)), cfg, out, clip }
     }
 }
 
@@ -54,7 +56,7 @@ impl eframe::App for App<'_> {
         let ctx = ui.ctx().clone();
         let next = match &mut self.stage {
             Stage::Editor(st) => {
-                editor::ui(st, ui);
+                editor::ui(st, ui, self.clip, self.cfg);
                 None
             }
             Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
@@ -75,7 +77,7 @@ impl eframe::App for App<'_> {
         if let Some(img) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ctx.pixels_per_point()));
             self.out.exit = 0;
-            let mut st = EditorState::new(img, self.cfg);
+            let mut st = EditorState::new(img, self.cfg, self.clip);
             morph_to_editor(&ctx, &mut st);
             self.stage = Stage::Editor(st);
         }

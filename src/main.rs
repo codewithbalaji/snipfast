@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod app;
+mod clip;
 mod config;
 mod editor;
 mod export;
@@ -107,6 +108,8 @@ fn run_capture(args: Args) -> ExitCode {
         .copied()
         .unwrap_or(shot::MonRect { x: 0, y: 0, w: shot.image.width(), h: shot.image.height() });
 
+    // Outside run_native, so a Linux copy keeps being served after the window and App are gone (R1).
+    let mut clip = clip::Clip::default();
     let mut out = app::Outcome { exit: EXIT_CANCELLED };
     let (app, viewport) = if args.mode == Mode::Full {
         let Some(img) = shot::cut(&shot, &mon, &shot::Selection::Full) else {
@@ -114,18 +117,20 @@ fn run_capture(args: Args) -> ExitCode {
             return ExitCode::from(EXIT_CAPTURE);
         };
         let vp = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([900.0, 600.0]);
-        (app::App::editor(img, &cfg, &mut out), vp)
+        (app::App::editor(img, &cfg, &mut out, &mut clip), vp)
     } else {
         let vp = egui::ViewportBuilder::default()
             .with_title("Snip")
             .with_decorations(false)
             .with_monitor(0)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
-        (app::App::overlay(shot, mon, args.mode, &cfg, &mut out), vp)
+        (app::App::overlay(shot, mon, args.mode, &cfg, &mut out, &mut clip), vp)
     };
     // No persistence: eframe's `persistence` feature is off, so nothing is written.
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
-    if let Err(e) = eframe::run_native("snip", opts, Box::new(|_cc| Ok(Box::new(app)))) {
+    let res = eframe::run_native("snip", opts, Box::new(|_cc| Ok(Box::new(app))));
+    clip.wait_exit(cfg.clipboard_linger_max_mins);
+    if let Err(e) = res {
         eprintln!("snip: could not start the window: {e}");
         return ExitCode::from(EXIT_UI);
     }

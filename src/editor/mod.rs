@@ -1,4 +1,5 @@
 //! M1 editor: a preview of the snip with Copy, Save and a discard prompt.
+use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
 use eframe::egui::{self, Event, Id, Key, Modifiers, Rect, Vec2, ViewportCommand as VC};
@@ -21,13 +22,8 @@ pub struct EditorState {
     resent: bool,
 }
 
-/// TODO(step 7): replace the body with the clipboard module (`Clip::copy`). No-op until then.
-pub fn copy_image(_img: &RgbaImage) -> Result<(), String> {
-    Ok(())
-}
-
 impl EditorState {
-    pub fn new(img: RgbaImage, cfg: &Config) -> Self {
+    pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip) -> Self {
         let mut st = EditorState {
             img,
             tex: None,
@@ -41,13 +37,13 @@ impl EditorState {
             resent: false,
         };
         if cfg.auto_copy {
-            st.copy();
+            st.copy(clip, cfg);
         }
         st
     }
 
-    fn copy(&mut self) {
-        match copy_image(&self.img) {
+    fn copy(&mut self, clip: &mut Clip, cfg: &Config) {
+        match clip.copy(&self.img, cfg.clipboard_history) {
             Ok(()) => {
                 self.copied = true;
                 self.status = "Copied".into();
@@ -93,8 +89,12 @@ fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn ui(st: &mut EditorState, ui: &mut egui::Ui) {
+pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config) {
     let ctx = ui.ctx().clone();
+    if let Some(e) = clip.take_error() {
+        st.copied = false; // the serving thread failed, so the snip is not on the clipboard
+        st.status = e;
+    }
     if st.target.is_none() {
         fit_window(&ctx, st); // `--mode full` starts here without a morph
     }
@@ -114,7 +114,7 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui) {
     egui::Panel::top("editor_bar").show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() || copy_ev {
-                st.copy();
+                st.copy(clip, cfg);
             }
             save |= ui.button("Save").clicked();
             ui.label(&st.status);
@@ -216,12 +216,14 @@ mod tests {
     #[test]
     fn discard_prompt_rules() {
         let img = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
-        let mut st = EditorState::new(img.clone(), &cfg(false));
+        let mut st = EditorState::new(img.clone(), &cfg(false), &mut Clip::default());
         assert!(st.needs_discard_prompt());
         st.discard_confirmed = true;
         assert!(!st.needs_discard_prompt());
-        // auto_copy marks the snip as copied, so closing is silent.
-        assert!(!EditorState::new(img, &cfg(true)).needs_discard_prompt());
+        // A copied snip closes silently.
+        st.discard_confirmed = false;
+        st.copied = true;
+        assert!(!st.needs_discard_prompt());
     }
 
     #[test]
