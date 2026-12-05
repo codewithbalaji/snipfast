@@ -3,6 +3,7 @@
 
 mod config;
 mod export;
+mod platform;
 mod shot;
 
 use std::process::ExitCode;
