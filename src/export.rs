@@ -51,7 +51,8 @@ pub fn encode(img: &RgbaImage, f: Format) -> Result<Vec<u8>, String> {
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// Atomic, symlink-safe write: O_EXCL temp (0600) in the same dir, sync, final mode, rename.
+/// Atomic, symlink-safe write: O_EXCL temp in the same dir, sync, rename. Mode: an existing regular file keeps its
+/// permission bits (no setuid/sticky); otherwise 0644 minus the umask.
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let name = path.file_name().ok_or_else(|| format!("{} has no file name", path.display()))?;
     let dir = match path.parent() {
@@ -68,18 +69,18 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o644); // the kernel applies the umask
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let perms = match fs::metadata(path) {
-                Ok(m) => m.permissions(),
-                Err(_) => fs::Permissions::from_mode(0o644),
-            };
-            fs::set_permissions(&tmp, perms)?;
+            if let Ok(m) = fs::symlink_metadata(path)
+                && m.is_file()
+            {
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+            }
         }
         fs::rename(&tmp, path)
     };
@@ -169,7 +170,8 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
+            // 0644 minus whatever the umask removes, never more.
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777 & !0o644, 0);
         }
     }
 
@@ -180,10 +182,10 @@ mod tests {
         let d = TmpDir::new("over");
         let p = d.0.join("a.png");
         fs::write(&p, b"old").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o4600)).unwrap(); // setuid must not be copied
         save_atomic(&p, b"new").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"new");
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o600);
     }
 
     #[cfg(unix)]
