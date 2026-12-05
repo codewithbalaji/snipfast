@@ -95,6 +95,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn map_error_cancel_denied_and_no_portal() {
+        assert!(matches!(map_error(Error::Response(ResponseError::Cancelled)), CaptureError::Cancelled));
+        match map_error(Error::Response(ResponseError::Other)) {
+            CaptureError::Failed(m) => assert!(m.contains("permission denied")),
+            _ => panic!("Other must be a failure"),
+        }
+        let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+        match map_error(Error::Zbus(zbus::Error::InputOutput(std::sync::Arc::new(io)))) {
+            CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
+            _ => panic!("a dead bus must be a failure"),
+        }
+    }
+
+    #[test]
     fn uri_plain_and_escaped() {
         assert_eq!(file_uri_to_path("file:///tmp/a.png"), Some(PathBuf::from("/tmp/a.png")));
         assert_eq!(
