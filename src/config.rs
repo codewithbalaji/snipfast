@@ -1,0 +1,101 @@
+//! Optional TOML config. The file is only ever read, never written.
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+#[derive(serde::Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// Copy every snip to the clipboard as soon as it is selected.
+    pub auto_copy: bool,
+    /// false = ask clipboard managers / Windows clipboard history not to keep snips.
+    pub clipboard_history: bool,
+    /// Linux: stop serving the clipboard after N minutes. 0 = no limit.
+    pub clipboard_linger_max_mins: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0 }
+    }
+}
+
+/// Linux: `$XDG_CONFIG_HOME/snip/config.toml`, else `$HOME/.config/snip/config.toml`.
+/// Windows: `%APPDATA%\snip\config.toml`.
+pub fn config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = abs(std::env::var_os("APPDATA"));
+    #[cfg(not(windows))]
+    let base = base_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"));
+    base.map(|d| d.join("snip").join("config.toml"))
+}
+
+/// Empty or relative values are ignored (the XDG spec says to ignore a relative XDG_CONFIG_HOME).
+fn abs(v: Option<OsString>) -> Option<PathBuf> {
+    v.map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+#[cfg(not(windows))]
+fn base_dir(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    abs(xdg).or_else(|| abs(home).map(|h| h.join(".config")))
+}
+
+pub fn parse(s: &str) -> Result<Config, toml::de::Error> {
+    toml::from_str(s)
+}
+
+/// Missing file -> default. Unreadable or invalid -> warning on stderr + default.
+pub fn load() -> Config {
+    let Some(path) = config_path() else { return Config::default() };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
+        Err(e) => {
+            eprintln!("snip: ignoring config {}: {e}", path.display());
+            return Config::default();
+        }
+    };
+    parse(&text).unwrap_or_else(|e| {
+        eprintln!("snip: ignoring config {}: {e}", path.display());
+        Config::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_defaults() {
+        assert_eq!(
+            Config::default(),
+            Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0 }
+        );
+        assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn config_partial_and_unknown_keys() {
+        let c = parse("auto_copy = false\nfuture_key = \"x\"\n").unwrap();
+        assert_eq!(c, Config { auto_copy: false, ..Config::default() });
+        let c = parse("clipboard_history = false\nclipboard_linger_max_mins = 5").unwrap();
+        assert_eq!(c, Config { auto_copy: true, clipboard_history: false, clipboard_linger_max_mins: 5 });
+    }
+
+    #[test]
+    fn config_invalid_values_rejected() {
+        assert!(parse("auto_copy = \"yes\"").is_err());
+        assert!(parse("clipboard_linger_max_mins = -1").is_err());
+        assert!(parse("auto_copy = ").is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn config_base_dir_order() {
+        let s = |v: &str| Some(OsString::from(v));
+        assert_eq!(base_dir(s("/x"), s("/h")), Some(PathBuf::from("/x")));
+        assert_eq!(base_dir(None, s("/h")), Some(PathBuf::from("/h/.config")));
+        assert_eq!(base_dir(s(""), s("/h")), Some(PathBuf::from("/h/.config")));
+        assert_eq!(base_dir(s("rel"), s("/h")), Some(PathBuf::from("/h/.config")));
+        assert_eq!(base_dir(None, None), None);
+    }
+}
