@@ -1,0 +1,213 @@
+#![allow(dead_code)] // removed at integration
+use image::{ImageEncoder, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Png,
+    Jpg,
+}
+
+/// From extension (case-insensitive). None/unknown -> Png with ".png" appended; `appended` is true then.
+pub fn format_for(path: &Path) -> (Format, PathBuf, bool) {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => (Format::Png, path.to_path_buf(), false),
+        Some("jpg" | "jpeg") => (Format::Jpg, path.to_path_buf(), false),
+        _ => {
+            let mut s = path.as_os_str().to_owned();
+            s.push(".png");
+            (Format::Png, PathBuf::from(s), true)
+        }
+    }
+}
+
+/// Composite over white, drop alpha.
+pub fn flatten_on_white(img: &RgbaImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b, a] = img.get_pixel(x, y).0;
+        let a = a as u32;
+        let mix = |c: u8| ((c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+        image::Rgb([mix(r), mix(g), mix(b)])
+    })
+}
+
+/// JPG quality 90, alpha flattened on white.
+pub fn encode(img: &RgbaImage, f: Format) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    match f {
+        Format::Png => PngEncoder::new(&mut out)
+            .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+            .map_err(|e| format!("PNG encode failed: {e}"))?,
+        Format::Jpg => JpegEncoder::new_with_quality(&mut out, 90)
+            .encode_image(&flatten_on_white(img))
+            .map_err(|e| format!("JPEG encode failed: {e}"))?,
+    }
+    Ok(out)
+}
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// Atomic, symlink-safe write: O_EXCL temp (0600) in the same dir, sync, final mode, rename.
+pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let name = path.file_name().ok_or_else(|| format!("{} has no file name", path.display()))?;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}-{}.part", std::process::id(), n));
+    let tmp = dir.join(tmp_name);
+
+    let write = || -> std::io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = match fs::metadata(path) {
+                Ok(m) => m.permissions(),
+                Err(_) => fs::Permissions::from_mode(0o644),
+            };
+            fs::set_permissions(&tmp, perms)?;
+        }
+        fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Could not save {}: {e}", path.display())
+    })
+}
+
+/// Opens the save dialog on its own thread so the event loop keeps running. Receives None if cancelled.
+pub fn spawn_save_dialog() -> mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let p = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .add_filter("JPEG", &["jpg", "jpeg"])
+            .set_file_name("Screenshot.png")
+            .save_file();
+        let _ = tx.send(p);
+    });
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    struct TmpDir(PathBuf);
+    impl TmpDir {
+        fn new(tag: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("snip-export-{}-{tag}", std::process::id()));
+            fs::create_dir_all(&d).unwrap();
+            TmpDir(d)
+        }
+        fn names(&self) -> Vec<std::ffi::OsString> {
+            fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name()).collect()
+        }
+    }
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn format_for_cases() {
+        let f = |s: &str| format_for(Path::new(s));
+        assert_eq!(f("/a/b.PNG"), (Format::Png, "/a/b.PNG".into(), false));
+        assert_eq!(f("/a/b.JpEg"), (Format::Jpg, "/a/b.JpEg".into(), false));
+        assert_eq!(f("/a/b.jpg"), (Format::Jpg, "/a/b.jpg".into(), false));
+        assert_eq!(f("/a/notes"), (Format::Png, "/a/notes.png".into(), true));
+        assert_eq!(f("/a/b.txt"), (Format::Png, "/a/b.txt.png".into(), true));
+    }
+
+    #[test]
+    fn flatten_blends_with_white() {
+        let img = RgbaImage::from_fn(3, 1, |x, _| match x {
+            0 => Rgba([10, 20, 30, 255]),
+            1 => Rgba([0, 0, 0, 0]),
+            _ => Rgba([0, 0, 0, 128]),
+        });
+        let f = flatten_on_white(&img);
+        assert_eq!(f.get_pixel(0, 0).0, [10, 20, 30]);
+        assert_eq!(f.get_pixel(1, 0).0, [255, 255, 255]);
+        assert_eq!(f.get_pixel(2, 0).0, [127, 127, 127]);
+    }
+
+    #[test]
+    fn encode_roundtrip() {
+        let img = RgbaImage::from_fn(8, 8, |x, _| Rgba([x as u8 * 30, 0, 0, if x == 0 { 0 } else { 255 }]));
+        let png = image::load_from_memory(&encode(&img, Format::Png).unwrap()).unwrap().to_rgba8();
+        assert_eq!(png, img, "PNG is lossless and keeps alpha");
+        let jpg = image::load_from_memory(&encode(&img, Format::Jpg).unwrap()).unwrap().to_rgba8();
+        assert_eq!(jpg.dimensions(), (8, 8));
+        assert!(jpg.pixels().all(|p| p.0[3] == 255));
+        assert!(jpg.get_pixel(0, 4).0[0] > 240, "transparent area is white");
+    }
+
+    #[test]
+    fn save_creates_and_leaves_no_part_file() {
+        let d = TmpDir::new("new");
+        let p = d.0.join("a.png");
+        save_atomic(&p, b"hello").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"hello");
+        assert_eq!(d.names(), vec![std::ffi::OsString::from("a.png")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_overwrite_keeps_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TmpDir::new("over");
+        let p = d.0.join("a.png");
+        fs::write(&p, b"old").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+        save_atomic(&p, b"new").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new");
+        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_replaces_symlink_not_its_target() {
+        let d = TmpDir::new("sym");
+        let victim = d.0.join("victim");
+        fs::write(&victim, b"keep").unwrap();
+        let link = d.0.join("a.png");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        save_atomic(&link, b"new").unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(fs::read(&link).unwrap(), b"new");
+    }
+
+    #[test]
+    fn save_error_leaves_no_temp_file() {
+        let d = TmpDir::new("err");
+        assert!(save_atomic(&d.0.join("missing-dir").join("a.png"), b"x").is_err());
+        // Target is a directory: rename fails, temp must be cleaned up.
+        let target = d.0.join("dir");
+        fs::create_dir(&target).unwrap();
+        assert!(save_atomic(&target, b"x").is_err());
+        assert_eq!(d.names(), vec![std::ffi::OsString::from("dir")]);
+    }
+}

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod config;
+mod export;
 mod shot;
 
 use std::process::ExitCode;
