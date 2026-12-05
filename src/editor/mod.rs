@@ -6,7 +6,7 @@ use eframe::egui::{self, Event, Id, Key, Modifiers, Rect, Vec2, ViewportCommand 
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct EditorState {
     img: RgbaImage,
@@ -20,6 +20,35 @@ pub struct EditorState {
     /// Window size we asked for (points). None until `fit_window` ran.
     target: Option<Vec2>,
     resent: bool,
+    /// Overlay window size (points) when we morphed from it; None for `--mode full`. See `should_resend`.
+    pub overlay: Option<Vec2>,
+    started: Instant,
+}
+
+/// What a close request (Alt+F4, window X) should do.
+#[derive(Debug, PartialEq)]
+enum CloseAction {
+    Allow,
+    Prompt,
+    Block,
+}
+
+fn close_action(st: &EditorState) -> CloseAction {
+    if st.save_rx.is_some() {
+        CloseAction::Block // closing now would drop the save silently
+    } else if st.needs_discard_prompt() {
+        CloseAction::Prompt
+    } else {
+        CloseAction::Allow
+    }
+}
+
+/// P3b one-shot: the window is not fullscreen, is neither at the target size nor still at the overlay size (the
+/// window manager has not acted yet, X11 reports the desired state at once), so something else resized it.
+fn should_resend(resent: bool, target: Option<Vec2>, fullscreen: Option<bool>, size: Vec2, overlay: Option<Vec2>) -> bool {
+    let differs = |a: Vec2| (size.x - a.x).abs() > 20.0 || (size.y - a.y).abs() > 20.0;
+    let (false, Some(t), Some(false)) = (resent, target, fullscreen) else { return false };
+    differs(t) && overlay.is_none_or(differs)
 }
 
 impl EditorState {
@@ -35,6 +64,8 @@ impl EditorState {
             save_rx: None,
             target: None,
             resent: false,
+            overlay: None,
+            started: Instant::now(),
         };
         if cfg.auto_copy {
             st.copy(clip, cfg);
@@ -66,7 +97,7 @@ impl EditorState {
 pub fn editor_size(img_px: [u32; 2], ppp: f32, mon_pt: Option<Vec2>) -> Vec2 {
     let want = Vec2::new(img_px[0] as f32, img_px[1] as f32) / ppp + Vec2::new(32.0, 72.0);
     let min = Vec2::new(480.0, 320.0);
-    let max = mon_pt.map_or(Vec2::new(1600.0, 1000.0), |m| m * 0.8).max(min);
+    let max = mon_pt.map_or(Vec2::new(900.0, 600.0), |m| m * 0.8).max(min);
     want.clamp(min, max)
 }
 
@@ -96,15 +127,19 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         st.status = e;
     }
     if st.target.is_none() {
-        fit_window(&ctx, st); // `--mode full` starts here without a morph
+        // `--mode full` starts here without a morph. A new window may not know its monitor on frame 1:
+        // wait for it (up to 1 s), then fit with the 900x600 ceiling.
+        if ctx.input(|i| i.viewport().monitor_size.is_some()) || st.started.elapsed() > Duration::from_secs(1) {
+            fit_window(&ctx, st);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
     // P3b (spike): the compositor's unfullscreen configure can override InnerSize; send it once more.
     let (fullscreen, size) = ctx.input(|i| (i.viewport().fullscreen, i.content_rect().size()));
-    if let (false, Some(t), Some(false)) = (st.resent, st.target, fullscreen)
-        && ((size.x - t.x).abs() > 20.0 || (size.y - t.y).abs() > 20.0)
-    {
+    if should_resend(st.resent, st.target, fullscreen, size, st.overlay) {
         st.resent = true;
-        ctx.send_viewport_cmd(VC::InnerSize(t));
+        ctx.send_viewport_cmd(VC::InnerSize(st.target.unwrap_or(size)));
     }
 
     let (copy_ev, save_key) = ui.input_mut(|i| {
@@ -161,9 +196,18 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
     }
 
     // R2: Discard sets discard_confirmed, so the Close it sends is not cancelled again.
-    if ctx.input(|i| i.viewport().close_requested()) && st.needs_discard_prompt() {
-        ctx.send_viewport_cmd(VC::CancelClose);
-        st.confirm_close = true;
+    if ctx.input(|i| i.viewport().close_requested()) {
+        match close_action(st) {
+            CloseAction::Allow => {}
+            CloseAction::Prompt => {
+                ctx.send_viewport_cmd(VC::CancelClose);
+                st.confirm_close = true;
+            }
+            CloseAction::Block => {
+                ctx.send_viewport_cmd(VC::CancelClose);
+                st.status = "Finish or cancel the save dialog first".into();
+            }
+        }
     }
     if st.confirm_close {
         let r = egui::Modal::new(Id::unique(egui::IdSalt::new("discard"))).show(&ctx, |ui| {
@@ -210,7 +254,7 @@ mod tests {
         // Tiny image: minimum.
         assert_eq!(editor_size([10, 10], 1.0, mon), Vec2::new(480.0, 320.0));
         // Unknown monitor: fixed ceiling.
-        assert_eq!(editor_size([4000, 4000], 1.0, None), Vec2::new(1600.0, 1000.0));
+        assert_eq!(editor_size([4000, 4000], 1.0, None), Vec2::new(900.0, 600.0));
     }
 
     #[test]
@@ -224,6 +268,40 @@ mod tests {
         st.discard_confirmed = false;
         st.copied = true;
         assert!(!st.needs_discard_prompt());
+    }
+
+    #[test]
+    fn close_action_rules() {
+        let img = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
+        let mut st = EditorState::new(img, &cfg(false), &mut Clip::default());
+        assert_eq!(close_action(&st), CloseAction::Prompt);
+        // R2: Discard sets discard_confirmed, the Close it sends must go through.
+        st.discard_confirmed = true;
+        assert_eq!(close_action(&st), CloseAction::Allow);
+        // A pending save dialog blocks the close whatever else is true.
+        st.save_rx = Some(mpsc::channel().1);
+        assert_eq!(close_action(&st), CloseAction::Block);
+        st.discard_confirmed = false;
+        assert_eq!(close_action(&st), CloseAction::Block);
+    }
+
+    #[test]
+    fn should_resend_rules() {
+        let v = Vec2::new;
+        let t = Some(v(800.0, 500.0));
+        let ov = Some(v(1536.0, 864.0));
+        let no = Some(false);
+        // Compositor shrank it to something else: re-send once.
+        assert!(should_resend(false, t, no, v(300.0, 200.0), ov));
+        assert!(should_resend(false, t, no, v(300.0, 200.0), None));
+        // Already at target (within 20 pt), already re-sent, still fullscreen or unknown, no target yet.
+        assert!(!should_resend(false, t, no, v(810.0, 490.0), ov));
+        assert!(!should_resend(true, t, no, v(300.0, 200.0), ov));
+        assert!(!should_resend(false, t, Some(true), v(300.0, 200.0), ov));
+        assert!(!should_resend(false, t, None, v(300.0, 200.0), ov));
+        assert!(!should_resend(false, None, no, v(300.0, 200.0), ov));
+        // X11: the WM has not acted yet, the window is still the overlay size.
+        assert!(!should_resend(false, t, no, v(1540.0, 860.0), ov));
     }
 
     #[test]

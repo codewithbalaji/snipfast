@@ -47,6 +47,7 @@ fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
     for c in [VC::Fullscreen(false), VC::Decorations(true), VC::WindowLevel(egui::WindowLevel::Normal), VC::Resizable(true)] {
         ctx.send_viewport_cmd(c);
     }
+    st.overlay = Some(ctx.input(|i| i.content_rect().size()));
     editor::fit_window(ctx, st);
     ctx.send_viewport_cmd(VC::Title("Snip".into()));
 }
