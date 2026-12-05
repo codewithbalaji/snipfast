@@ -22,7 +22,8 @@ pub struct EditorState {
     resent: bool,
     /// Overlay window size (points) when we morphed from it; None for `--mode full`. See `should_resend`.
     pub overlay: Option<Vec2>,
-    started: Instant,
+    /// First `ui()` frame, for the 1 s monitor-size wait (not window creation, which can be slow).
+    started: Option<Instant>,
 }
 
 /// What a close request (Alt+F4, window X) should do.
@@ -65,7 +66,7 @@ impl EditorState {
             target: None,
             resent: false,
             overlay: None,
-            started: Instant::now(),
+            started: None,
         };
         if cfg.auto_copy {
             st.copy(clip, cfg);
@@ -129,7 +130,8 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
     if st.target.is_none() {
         // `--mode full` starts here without a morph. A new window may not know its monitor on frame 1:
         // wait for it (up to 1 s), then fit with the 900x600 ceiling.
-        if ctx.input(|i| i.viewport().monitor_size.is_some()) || st.started.elapsed() > Duration::from_secs(1) {
+        let started = *st.started.get_or_insert_with(Instant::now);
+        if ctx.input(|i| i.viewport().monitor_size.is_some()) || started.elapsed() > Duration::from_secs(1) {
             fit_window(&ctx, st);
         } else {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -137,7 +139,8 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
     }
     // P3b (spike): the compositor's unfullscreen configure can override InnerSize; send it once more.
     let (fullscreen, size) = ctx.input(|i| (i.viewport().fullscreen, i.content_rect().size()));
-    if should_resend(st.resent, st.target, fullscreen, size, st.overlay) {
+    // Only after a morph (overlay known); `--mode full` skips the re-send.
+    if st.overlay.is_some() && should_resend(st.resent, st.target, fullscreen, size, st.overlay) {
         st.resent = true;
         ctx.send_viewport_cmd(VC::InnerSize(st.target.unwrap_or(size)));
     }
