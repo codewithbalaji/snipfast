@@ -3,6 +3,7 @@
 
 mod config;
 mod export;
+mod overlay;
 mod platform;
 mod shot;
 
