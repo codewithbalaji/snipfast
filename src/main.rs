@@ -1,12 +1,15 @@
 // TODO(step 10): remove once main orchestration uses everything declared here.
 #![allow(dead_code)]
 
+mod app;
 mod config;
+mod editor;
 mod export;
 mod overlay;
 mod platform;
 mod shot;
 
+use eframe::egui;
 use std::process::ExitCode;
 
 /// Exit codes (plan section 6).
@@ -80,7 +83,55 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
     Ok(Cmd::Capture(a))
 }
 
-// Stub: orchestration (capture, UI, clipboard wait) is added in builder step 10.
+/// Minimal orchestration (capture -> overlay/editor -> exit code).
+// TODO(step 10): error window for capture failures when stderr is not a terminal; clipboard wait_exit (linger); `Clip` owned here.
+fn run_capture(args: Args) -> ExitCode {
+    let cfg = config::load();
+    if args.delay > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(args.delay.into()));
+    }
+    let shot = match platform::capture_desktop() {
+        Ok(s) => s,
+        Err(platform::CaptureError::Cancelled) => return ExitCode::from(EXIT_CANCELLED),
+        Err(platform::CaptureError::Failed(msg)) => {
+            eprintln!("snip: {msg}");
+            return ExitCode::from(EXIT_CAPTURE);
+        }
+    };
+    if shot.monitors.len() > 1 {
+        eprintln!("snip: warning: {} monitors; only the first one is shown (multi-monitor comes later)", shot.monitors.len());
+    }
+    let mon = shot
+        .monitors
+        .first()
+        .copied()
+        .unwrap_or(shot::MonRect { x: 0, y: 0, w: shot.image.width(), h: shot.image.height() });
+
+    let mut out = app::Outcome { exit: EXIT_CANCELLED };
+    let (app, viewport) = if args.mode == Mode::Full {
+        let Some(img) = shot::cut(&shot, &mon, &shot::Selection::Full) else {
+            eprintln!("snip: capture returned an empty monitor area");
+            return ExitCode::from(EXIT_CAPTURE);
+        };
+        let vp = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([900.0, 600.0]);
+        (app::App::editor(img, &cfg, &mut out), vp)
+    } else {
+        let vp = egui::ViewportBuilder::default()
+            .with_title("Snip")
+            .with_decorations(false)
+            .with_monitor(0)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop);
+        (app::App::overlay(shot, mon, args.mode, &cfg, &mut out), vp)
+    };
+    // No persistence: eframe's `persistence` feature is off, so nothing is written.
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
+    if let Err(e) = eframe::run_native("snip", opts, Box::new(|_cc| Ok(Box::new(app)))) {
+        eprintln!("snip: could not start the window: {e}");
+        return ExitCode::from(EXIT_UI);
+    }
+    ExitCode::from(out.exit)
+}
+
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Err(e) => {
@@ -95,11 +146,7 @@ fn main() -> ExitCode {
             println!("snip {}", env!("CARGO_PKG_VERSION"));
             ExitCode::from(EXIT_DONE)
         }
-        Ok(Cmd::Capture(args)) => {
-            let cfg = config::load();
-            eprintln!("snip: {args:?} {cfg:?} (capture not implemented yet)");
-            ExitCode::from(EXIT_DONE)
-        }
+        Ok(Cmd::Capture(args)) => run_capture(args),
     }
 }
 

@@ -1,0 +1,94 @@
+//! One root viewport, two stages: the frozen overlay, then (same window, morphed) the editor.
+use crate::Mode;
+use crate::config::Config;
+use crate::editor::{self, EditorState};
+use crate::overlay::{self, OverlayResult, OverlayState};
+use crate::shot::{MonRect, Shot, cut};
+use eframe::egui::{self, ViewportCommand as VC};
+
+/// Exit code the process ends with. Starts at 1 (cancel) and becomes 0 once the editor is reached (R2).
+pub struct Outcome {
+    pub exit: u8,
+}
+
+pub struct App<'a> {
+    stage: Stage,
+    cfg: &'a Config,
+    out: &'a mut Outcome,
+}
+
+enum Stage {
+    // The Shot lives only here, so it is freed when the editor takes over.
+    Overlay { st: OverlayState, shot: Shot },
+    Editor(EditorState),
+}
+
+impl<'a> App<'a> {
+    pub fn overlay(shot: Shot, mon: MonRect, mode: Mode, cfg: &'a Config, out: &'a mut Outcome) -> Self {
+        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out }
+    }
+
+    /// `--mode full`: no overlay, the editor opens directly (R7).
+    pub fn editor(img: image::RgbaImage, cfg: &'a Config, out: &'a mut Outcome) -> Self {
+        out.exit = 0;
+        App { stage: Stage::Editor(EditorState::new(img, cfg)), cfg, out }
+    }
+}
+
+/// `snip: selection 400x300 pt -> 500x375 px` (R9). pt = px / ppp.
+fn selection_line(w: u32, h: u32, ppp: f32) -> String {
+    format!("snip: selection {}x{} pt -> {w}x{h} px", (w as f32 / ppp).round(), (h as f32 / ppp).round())
+}
+
+/// Overlay -> editor change of the same root viewport (order proven by the spike).
+fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
+    for c in [VC::Fullscreen(false), VC::Decorations(true), VC::WindowLevel(egui::WindowLevel::Normal), VC::Resizable(true)] {
+        ctx.send_viewport_cmd(c);
+    }
+    editor::fit_window(ctx, st);
+    ctx.send_viewport_cmd(VC::Title("Snip".into()));
+}
+
+impl eframe::App for App<'_> {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let next = match &mut self.stage {
+            Stage::Editor(st) => {
+                editor::ui(st, ui);
+                None
+            }
+            Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
+                OverlayResult::None => None,
+                OverlayResult::Cancel => {
+                    ctx.send_viewport_cmd(VC::Close); // out.exit stays 1
+                    None
+                }
+                OverlayResult::Done(sel) => {
+                    let img = cut(shot, &st.mon(), &sel);
+                    if img.is_none() {
+                        st.reset(); // degenerate selection: stay in the overlay
+                    }
+                    img
+                }
+            },
+        };
+        if let Some(img) = next {
+            eprintln!("{}", selection_line(img.width(), img.height(), ctx.pixels_per_point()));
+            self.out.exit = 0;
+            let mut st = EditorState::new(img, self.cfg);
+            morph_to_editor(&ctx, &mut st);
+            self.stage = Stage::Editor(st);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_line_converts_px_to_pt() {
+        assert_eq!(selection_line(500, 375, 1.25), "snip: selection 400x300 pt -> 500x375 px");
+        assert_eq!(selection_line(101, 50, 1.0), "snip: selection 101x50 pt -> 101x50 px");
+    }
+}
