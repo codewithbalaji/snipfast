@@ -55,6 +55,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
             r.monitors
                 .iter()
                 .filter(|m| m.x >= 0 && m.y >= 0 && m.width > 0 && m.height > 0)
+                .filter(|m| (m.x as u32) < w as u32 && (m.y as u32) < h as u32)
                 .map(|m| MonRect {
                     x: m.x as u32,
                     y: m.y as u32,
@@ -67,9 +68,6 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .unwrap_or_default();
     if monitors.is_empty() {
         monitors.push(MonRect { x: 0, y: 0, w: w as u32, h: h as u32 });
-    }
-    if monitors.len() > 1 {
-        eprintln!("snip: warning: multi-monitor support lands in M3; using monitor 0");
     }
     Ok(Shot { image, monitors })
 }
