@@ -12,7 +12,10 @@ type Serving = std::thread::JoinHandle<Result<(), String>>;
 #[derive(Default)]
 pub struct Clip {
     #[cfg(target_os = "linux")]
-    serving: Option<Serving>,
+    serving: Vec<Serving>,
+    /// First error from a serving thread that already ended, until `take_error` hands it out.
+    #[cfg(target_os = "linux")]
+    failed: Option<String>,
 }
 
 fn image_data(img: &RgbaImage) -> ImageData<'static> {
@@ -40,28 +43,29 @@ fn set_image(data: ImageData<'static>, history: bool) -> Result<(), String> {
 }
 
 impl Clip {
-    /// Linux: starts the serving thread and returns at once. The previous thread is detached; arboard wakes it when we
-    /// set again in-process. Failures show up later through `take_error`.
+    /// Linux: starts a serving thread and returns at once. Earlier threads stay in the list: arboard may end either
+    /// one first when we set again in-process, and `wait_exit` must join whichever still serves.
+    /// Failures show up later through `take_error`.
     pub fn copy(&mut self, img: &RgbaImage, history: bool) -> Result<(), String> {
         let data = image_data(img);
         #[cfg(target_os = "linux")]
         {
-            self.serving = Some(std::thread::spawn(move || set_image(data, history)));
+            drain_finished(&mut self.serving, &mut self.failed);
+            self.serving.push(std::thread::spawn(move || set_image(data, history)));
             Ok(())
         }
         #[cfg(windows)]
         set_image(data, history)
     }
 
-    /// Some(err) if the serving thread already ended with an error (e.g. no display). Other end states give None.
+    /// Some(err) if a serving thread already ended with an error (e.g. no display). Other end states give None.
     pub fn take_error(&mut self) -> Option<String> {
         #[cfg(target_os = "linux")]
-        if self.serving.as_ref().is_some_and(|h| h.is_finished()) {
-            return match self.serving.take()?.join() {
-                Ok(r) => r.err(),
-                Err(_) => Some("the clipboard thread panicked".into()),
-            };
+        {
+            drain_finished(&mut self.serving, &mut self.failed);
+            self.failed.take()
         }
+        #[cfg(windows)]
         None
     }
 
@@ -69,14 +73,31 @@ impl Clip {
     /// `max_mins > 0` gives up after that long (process exit then drops the clipboard; nothing is cleared).
     pub fn wait_exit(&mut self, max_mins: u32) {
         #[cfg(target_os = "linux")]
-        if let Some(h) = self.serving.take() {
-            let limit = (max_mins > 0).then(|| std::time::Duration::from_secs(u64::from(max_mins) * 60));
-            if let Some(Err(e)) = join_within(h, limit) {
-                eprintln!("snip: clipboard: {e}");
+        {
+            use std::time::{Duration, Instant};
+            // One deadline for all threads, not one per thread.
+            let deadline = (max_mins > 0).then(|| Instant::now() + Duration::from_secs(u64::from(max_mins) * 60));
+            for h in self.serving.drain(..) {
+                let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+                if let Some(Err(e)) = join_within(h, left) {
+                    eprintln!("snip: clipboard: {e}");
+                }
             }
         }
         #[cfg(windows)]
         let _ = max_mins;
+    }
+}
+
+/// Join the finished threads and drop them from the list; remember the first error.
+#[cfg(target_os = "linux")]
+fn drain_finished(serving: &mut Vec<Serving>, failed: &mut Option<String>) {
+    let (done, running) = std::mem::take(serving).into_iter().partition(|h| h.is_finished());
+    *serving = running;
+    for h in done {
+        if let Some(Err(e)) = join_within(h, None) {
+            failed.get_or_insert(e);
+        }
     }
 }
 
@@ -131,6 +152,23 @@ mod tests {
             assert_eq!(join_within(h, Some(Duration::from_millis(100))), None);
             assert!(t.elapsed() < Duration::from_secs(2));
             drop(tx); // let the detached thread end
+        }
+
+        #[test]
+        fn drain_keeps_running_threads_and_the_first_error() {
+            let (tx, rx) = mpsc::channel::<()>();
+            let running = std::thread::spawn(move || rx.recv().map_err(|e| e.to_string()));
+            let bad = std::thread::spawn(|| Err("first".to_string()));
+            let bad2 = std::thread::spawn(|| Err("second".to_string()));
+            while !(bad.is_finished() && bad2.is_finished()) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (mut serving, mut failed) = (vec![bad, running, bad2], None);
+            drain_finished(&mut serving, &mut failed);
+            assert_eq!((serving.len(), failed.as_deref()), (1, Some("first")));
+            drop(tx);
+            let h = serving.pop().unwrap();
+            assert!(join_within(h, Some(Duration::from_secs(5))).is_some());
         }
 
         #[test]
