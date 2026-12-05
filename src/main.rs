@@ -1,6 +1,3 @@
-// TODO(step 10): remove once main orchestration uses everything declared here.
-#![allow(dead_code)]
-
 mod app;
 mod clip;
 mod config;
@@ -11,6 +8,7 @@ mod platform;
 mod shot;
 
 use eframe::egui;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 /// Exit codes (plan section 6).
@@ -84,8 +82,22 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
     Ok(Cmd::Capture(a))
 }
 
+/// Tiny window with the message and OK. Failing to open it is not worth another error.
+fn show_error(msg: &str) {
+    let msg = msg.to_owned();
+    let viewport = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([440.0, 140.0]).with_resizable(false);
+    let _ = eframe::run_ui_native("snip", eframe::NativeOptions { viewport, ..Default::default() }, move |ui, _| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.label(&msg);
+            ui.add_space(8.0);
+            if ui.button("OK").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    });
+}
+
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
-// TODO(step 10): error window for capture failures when stderr is not a terminal; clipboard wait_exit (linger); `Clip` owned here.
 fn run_capture(args: Args) -> ExitCode {
     let cfg = config::load();
     if args.delay > 0 {
@@ -96,6 +108,9 @@ fn run_capture(args: Args) -> ExitCode {
         Err(platform::CaptureError::Cancelled) => return ExitCode::from(EXIT_CANCELLED),
         Err(platform::CaptureError::Failed(msg)) => {
             eprintln!("snip: {msg}");
+            if !std::io::stderr().is_terminal() {
+                show_error(&msg); // started from a shortcut: nobody reads stderr
+            }
             return ExitCode::from(EXIT_CAPTURE);
         }
     };

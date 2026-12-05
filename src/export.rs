@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed at integration
 use image::{ImageEncoder, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
 use std::fs::{self, OpenOptions};
 use std::io::Write;

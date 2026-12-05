@@ -1,4 +1,3 @@
-#![allow(dead_code)] // removed at integration
 use image::{RgbaImage, imageops};
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 

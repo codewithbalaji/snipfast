@@ -10,6 +10,7 @@ mod windows;
 mod x11;
 
 pub enum CaptureError {
+    #[cfg_attr(windows, allow(dead_code))] // only the Linux portal can report a cancel
     Cancelled,
     /// User-facing message.
     Failed(String),
