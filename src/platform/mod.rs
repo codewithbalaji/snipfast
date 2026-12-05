@@ -19,10 +19,9 @@ pub enum CaptureError {
 pub fn capture_desktop() -> Result<Shot, CaptureError> {
     #[cfg(target_os = "linux")]
     {
+        // Same rule as winit (WAYLAND_DISPLAY set -> Wayland), so capture and window use the same server.
         // On Wayland, x11rb would only see XWayland and return a black image.
-        // XDG_SESSION_TYPE=x11 wins so a nested X server (Xephyr) works from inside a Wayland session.
-        let x11_session = std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11");
-        if !x11_session && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             wayland::capture()
         } else {
             x11::capture()
