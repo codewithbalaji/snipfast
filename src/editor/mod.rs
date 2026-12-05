@@ -31,7 +31,7 @@ impl EditorState {
             saved: false,
             discard_confirmed: false,
             confirm_close: false,
-            status: String::new(),
+            status: cfg.warning.clone().unwrap_or_default(),
             save_rx: None,
             target: None,
             resent: false,

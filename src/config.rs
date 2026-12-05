@@ -11,11 +11,14 @@ pub struct Config {
     pub clipboard_history: bool,
     /// Linux: stop serving the clipboard after N minutes. 0 = no limit.
     pub clipboard_linger_max_mins: u32,
+    /// Set by `load` when an existing file could not be used; shown in the editor status.
+    #[serde(skip)]
+    pub warning: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0 }
+        Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0, warning: None }
     }
 }
 
@@ -43,20 +46,30 @@ pub fn parse(s: &str) -> Result<Config, toml::de::Error> {
     toml::from_str(s)
 }
 
-/// Missing file -> default. Unreadable or invalid -> warning on stderr + default.
+/// Defaults when the file is missing. An existing file that cannot be read or parsed is not trusted: fail closed with
+/// nothing copied or kept in history, and say so in `warning`.
+fn invalid() -> Config {
+    Config {
+        auto_copy: false,
+        clipboard_history: false,
+        warning: Some("Config invalid, using safe defaults".into()),
+        ..Config::default()
+    }
+}
+
 pub fn load() -> Config {
     let Some(path) = config_path() else { return Config::default() };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
         Err(e) => {
-            eprintln!("snip: ignoring config {}: {e}", path.display());
-            return Config::default();
+            eprintln!("snip: ignoring config: {e}");
+            return invalid();
         }
     };
     parse(&text).unwrap_or_else(|e| {
-        eprintln!("snip: ignoring config {}: {e}", path.display());
-        Config::default()
+        eprintln!("snip: ignoring config: {e}");
+        invalid()
     })
 }
 
@@ -68,7 +81,7 @@ mod tests {
     fn config_defaults() {
         assert_eq!(
             Config::default(),
-            Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0 }
+            Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0, warning: None }
         );
         assert_eq!(parse("").unwrap(), Config::default());
     }
@@ -78,7 +91,14 @@ mod tests {
         let c = parse("auto_copy = false\nfuture_key = \"x\"\n").unwrap();
         assert_eq!(c, Config { auto_copy: false, ..Config::default() });
         let c = parse("clipboard_history = false\nclipboard_linger_max_mins = 5").unwrap();
-        assert_eq!(c, Config { auto_copy: true, clipboard_history: false, clipboard_linger_max_mins: 5 });
+        assert_eq!(c, Config { auto_copy: true, clipboard_history: false, clipboard_linger_max_mins: 5, warning: None });
+    }
+
+    #[test]
+    fn invalid_config_fails_closed() {
+        let c = invalid();
+        assert!((c.auto_copy, c.clipboard_history) == (false, false));
+        assert_eq!(c.warning.as_deref(), Some("Config invalid, using safe defaults"));
     }
 
     #[test]
