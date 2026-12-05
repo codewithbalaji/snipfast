@@ -8,3 +8,10 @@ allow = [
 
 [licenses.private]
 ignore = true   # snip itself (publish = false)
+
+[advisories]
+yanked = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

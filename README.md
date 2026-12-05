@@ -14,7 +14,7 @@ cargo build --release
 ./target/release/snip --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
 ```
 
-`snip` with no arguments does the same as `snip --capture`. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect, Free, Full.
+`snip` with no arguments does the same as `snip --capture`. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect and Free, and Full snips the whole screen at once.
 
 Needs a Rust toolchain (edition 2024) and no extra system packages to build. On GNOME or KDE Wayland a working `xdg-desktop-portal` with a Screenshot backend (xdg-desktop-portal-gnome or xdg-desktop-portal-kde) is required at run time.
 
@@ -32,7 +32,7 @@ If the overlay does not react to keys until you click it, that is the compositor
 
 ## Config file
 
-Optional. Never written by snip, only read. A bad file prints a warning on stderr and the defaults are used. Unknown keys are ignored.
+Optional. Never written by snip, only read. A bad file prints a warning on stderr and the editor shows "Config invalid, using safe defaults": `auto_copy` and `clipboard_history` are then both off, so nothing is copied or kept without you asking. Unknown keys are ignored.
 
 - Linux: `$XDG_CONFIG_HOME/snip/config.toml`, else `~/.config/snip/config.toml`
 - Windows: `%APPDATA%\snip\config.toml`
