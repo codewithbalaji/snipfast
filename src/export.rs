@@ -65,22 +65,21 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     tmp_name.push(format!(".{}-{}.part", std::process::id(), n));
     let tmp = dir.join(tmp_name);
 
+    #[cfg(unix)]
+    let keep = existing_mode(path);
     let write = || -> std::io::Result<()> {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
+        // Never wider than the final file; the kernel applies the umask.
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o644); // the kernel applies the umask
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, keep.unwrap_or(0o644));
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         #[cfg(unix)]
-        {
+        if let Some(m) = keep {
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(m) = fs::symlink_metadata(path)
-                && m.is_file()
-            {
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
-            }
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?; // undo the umask
         }
         fs::rename(&tmp, path)
     };
@@ -88,6 +87,13 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         format!("Could not save {}: {e}", path.display())
     })
+}
+
+/// Permission bits (no setuid/sticky) of an existing regular file; None for a missing file, symlink or other type.
+#[cfg(unix)]
+fn existing_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o777)
 }
 
 /// Opens the save dialog on its own thread so the event loop keeps running. Receives None if cancelled.
@@ -186,6 +192,25 @@ mod tests {
         save_atomic(&p, b"new").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"new");
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_mode_is_never_wider_than_the_existing_file() {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let d = TmpDir::new("tmpmode");
+        let p = d.0.join("a.png");
+        assert_eq!(existing_mode(&p), None);
+        fs::write(&p, b"old").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o4600)).unwrap();
+        assert_eq!(existing_mode(&p), Some(0o600));
+        // The temp file is created with this mode, so it is 0600 from the first byte (umask only removes bits).
+        let t = d.0.join("t");
+        OpenOptions::new().write(true).create_new(true).mode(existing_mode(&p).unwrap()).open(&t).unwrap();
+        assert_eq!(fs::metadata(&t).unwrap().permissions().mode() & 0o777 & !0o600, 0);
+        let link = d.0.join("l");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert_eq!(existing_mode(&link), None);
     }
 
     #[cfg(unix)]
