@@ -19,7 +19,9 @@ serde    = { version = "1", features = ["derive"] }
 toml     = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd    = { version = "0.14", default-features = false, features = ["screenshot", "async-io"] }
+ashpd    = { version = "0.14", default-features = false, features = ["screenshot", "global_shortcuts", "async-io"] }
+futures-util = { version = "0.3", default-features = false }
+ksni     = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 pollster = "1"
 x11rb    = { version = "0.13", features = ["randr"] }
 # Only for the monitor layout (xdg-output) through its re-exported wayland-client; same 0.19.2 winit already pulls in.
