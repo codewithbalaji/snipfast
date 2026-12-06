@@ -1,6 +1,6 @@
 name: Pages
 
-# Deploys site/ to https://codewithbalaji.github.io/snipfast/. The repo's Pages source must be
+# Deploys site/ to https://snipfast.bkads.in/. The repo's Pages source must be
 # "GitHub Actions" (Settings > Pages). {{VERSION}} in the HTML is replaced with the latest
 # published release, so the download buttons never need a manual bump.
 on:

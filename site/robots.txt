@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://codewithbalaji.github.io/snipfast/sitemap.xml
+Sitemap: https://snipfast.bkads.in/sitemap.xml
