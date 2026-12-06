@@ -1,4 +1,5 @@
 //! M1 editor: a preview of the snip with Copy, Save and a discard prompt.
+mod ops;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
