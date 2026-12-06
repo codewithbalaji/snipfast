@@ -19,7 +19,7 @@ From a source build, use `./target/release/snipfast`.
 
 ## Main window
 
-`snipfast` with no `--capture` opens the main window and follows the system light or dark theme (`snipfast --mode free --delay 5` preselects the dropdowns). Its toolbar has New, a photo/video toggle, a mode dropdown and a delay dropdown. The hint under it shows the shortcut: the daemon's hotkey, or Ctrl+N without one. The "..." menu has About.
+`snipfast` with no `--capture` opens the main window and follows the system light or dark theme (`snipfast --mode free --delay 5` preselects the dropdowns). Its toolbar has New, a photo/video toggle, a mode dropdown and a delay dropdown. The hint under it shows the shortcut: the daemon's hotkey, or Ctrl+N without one. The "..." menu has Settings (theme, clipboard, the hotkey start mode, the cursor in recordings; also Ctrl+,), the screenshot permission on GNOME Wayland, and About. Settings is described in [configuration](configuration.md).
 
 Press New (or Ctrl+N). The window closes and a new process takes the snip, so the window is not in the picture.
 
