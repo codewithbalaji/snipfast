@@ -2,7 +2,7 @@
 
 A personal clone of the Windows 11 Snipping Tool, as one Rust binary (eframe/egui). Target platforms: Linux (GNOME and KDE on Wayland, plus X11) and Windows 10/11.
 
-Milestone 2 (this state): `snip` opens a main window with New, a mode dropdown and a delay dropdown. New (or `snip --capture`) takes a frozen screenshot, lets you select a rectangle, a freeform shape or the whole screen, copies it to the clipboard, and opens the editor: pen, highlighter, eraser (removes a whole stroke), shapes (rectangle, ellipse, line, arrow), crop, undo and redo, plus Copy and Save (PNG or JPG) of the annotated image. Tested on GNOME Wayland, single monitor. X11 capture is written but only smoke-tested. Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run. Not there yet: tray, global hotkey, window snip, OCR, video, text tool, a redaction tool.
+Milestone 3 (this state): `snip` opens a main window with New, a mode dropdown and a delay dropdown. New (or `snip --capture`) takes a frozen screenshot, lets you select a rectangle, a window, a freeform shape or the whole desktop, copies it to the clipboard, and opens the editor: pen, highlighter, eraser (removes a whole stroke), shapes (rectangle, ellipse, line, arrow), crop, undo and redo, plus Copy and Save (PNG or JPG) of the annotated image. The overlay covers every monitor. Tested on GNOME Wayland with one monitor and on X11 (Xephyr with Openbox) with one monitor. Multiple monitors, window snip on Wayland and the Wayland monitor layout are checked only partly (see "Not verified"). Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run. Not there yet: tray, global hotkey, OCR, video, text tool, a redaction tool.
 
 ## Build and run
 
@@ -11,17 +11,34 @@ cargo build --release
 ./target/release/snip                           # main window with New
 ./target/release/snip --capture                 # rectangle snip
 ./target/release/snip --capture --mode free     # freeform
-./target/release/snip --capture --mode full     # whole screen, opens the preview directly
+./target/release/snip --capture --mode window   # pick a window (see below)
+./target/release/snip --capture --mode full     # whole desktop, opens the preview directly
 ./target/release/snip --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
 ```
 
-`snip` with no `--capture` opens the main window (`snip --mode free --delay 5` preselects the dropdowns). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect and Free, and Full snips the whole screen at once. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
+`snip` with no `--capture` opens the main window (`snip --mode free --delay 5` preselects the dropdowns). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect, Window and Free, and Full snips the whole desktop at once. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
 
 Editor: `+ New` with the same dropdowns, Pen, Highlighter, Eraser, Shapes (colour and size for the active tool), Crop (drag a new rectangle, then Apply or Enter; Cancel or Esc leaves it; a later crop can be larger again), Undo/Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z), Save (Ctrl+S), Copy (Ctrl+C) and Ctrl+N. Copy, Save and the automatic copy always use the annotated, cropped picture. With `auto_copy` on, the clipboard follows your edits: about a second after the last change, and again when you close the window or press `+ New`. If another program has taken the clipboard in the meantime, snip does not overwrite it, and the window then asks before it closes.
 
 Needs a Rust toolchain (edition 2024) and no extra system packages to build. On GNOME or KDE Wayland a working `xdg-desktop-portal` with a Screenshot backend (xdg-desktop-portal-gnome or xdg-desktop-portal-kde) is required at run time.
 
 Checks used during development: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check`.
+
+## Window snip
+
+- **X11:** pick Window (or start with `--mode window`), hover to highlight the front-most window, click to snip exactly the highlighted frame. This needs an EWMH window manager (Openbox, GNOME, KDE and the like). Without one, snip prints a warning and Window finds nothing. The frame is the window plus the window manager's border and title bar (`_NET_FRAME_EXTENTS`), minus a GTK client-side shadow (`_GTK_FRAME_EXTENTS`). Menus and tooltips cannot be picked, a window half off-screen is cut at the screen edge, and a window covered by another one shows the covering pixels, because the cut comes from the frozen screenshot. Minimised and hidden windows, the desktop and docks are skipped. snip reads only window geometry, map state, state, type and frame extents. It never reads titles, classes or process ids.
+- **Wayland (GNOME):** apps cannot list windows, so snip hands off to GNOME's own screenshot tool (the portal's interactive mode): pick Window there, click a window, confirm the "Share" dialog, and the image opens in the editor. Esc there cancels. What GNOME itself does on this path (Shell 50.1, read from its source, not something snip does or can switch off): it copies the PNG to the clipboard with no hint for clipboard history, writes a PNG to `~/Pictures/Screenshots` (snip deletes it; it stays if you deny Share, not verified), adds a "Recent" entry and shows a "Screenshot captured" notification. Because of the clipboard copy, Window is hidden on Wayland when `clipboard_history = false` (also the safe default after an invalid config), and `snip --mode window` then exits with code 2. The Window entries show this note as a tooltip. wlroots portals reportedly ignore the interactive request (not verified, wlroots is out of scope). KDE is not checked.
+- **Windows:** window rectangles come from `xcap` and the cut from the frozen desktop. It compiles; it has not been run.
+
+## Multiple monitors
+
+One overlay window per monitor; the toolbar is on the first one (winit's monitor 0, which may not be your primary). A rectangle or freeform selection stays on the monitor where the drag started. Window picks a whole window even if it spans monitors. Full is the whole desktop (all monitors); if the desktop is wider or taller than 8192 px (the GPU texture limit), Full uses monitor 0 and says so, and a selection larger than 8192 px is refused with a message. If a monitor's size does not match the captured layout (for example a projector that was plugged in meanwhile), its overlay shows only a dark fill and a warning is printed. Two monitors of the same size that are swapped cannot be detected.
+
+## Limits and not verified
+
+- Not verified: X11 with two monitors (Xephyr cannot make two RandR CRTCs), mixed scale factors, KDE, wlroots, and the Windows runtime.
+- Wayland monitor layout comes from xdg-output through `smithay-client-toolkit`. With a headless GNOME Shell (three virtual monitors of different sizes, scale 1) the order matched winit's. On a real GNOME session with 1.25 scaling and several monitors it is not verified.
+- Windows: capture runs before the window sets its DPI awareness, so at display scales other than 100% the screenshot and the window rectangles may disagree. This is for the Windows pass.
 
 ## Keyboard shortcut (Linux)
 
@@ -57,8 +74,8 @@ clipboard_linger_max_mins = 0
 |---|---|
 | 0 | done: the editor was reached and closed, the main window was closed or started a snip, or `--help` / `--version` |
 | 1 | cancelled: Esc, close or Alt+F4 in the overlay, or the portal reported Cancelled (with `--return` the main window is started first) |
-| 2 | usage error (bad arguments, message on stderr) |
-| 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), or the main window could not start the snip |
+| 2 | usage error (bad arguments, message on stderr), or `--mode window` on Wayland with `clipboard_history = false` |
+| 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), a Wayland window snip larger than 8192 px, or the main window could not start the snip |
 | 4 | the window could not start (for example no GPU or GL) |
 
 On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
@@ -66,6 +83,7 @@ On a capture failure (code 3) a small error window opens when stderr is not a te
 ## Privacy notes
 
 - **No network.** There are no network libraries in the dependency tree (checked with `cargo tree --all-features --target all -e normal,build` and a grep for common HTTP/TLS crates). Nothing is uploaded and nothing phones home.
+- **GNOME's window picker.** See "Window snip": its clipboard copy, saved PNG, Recent entry and notification are GNOME's, not snip's.
 - **Portal temp file.** On Wayland the screenshot portal writes the capture to a file (on GNOME in `~/Pictures/Screenshots`). snip reads it and deletes it at once, whether or not the read worked, and only if it is a regular file modified just now. If that folder is synced by a cloud client, the file can exist for a moment before it is deleted. The path and mode that KDE uses are not verified.
 - **Clipboard history.** By default a copy goes into the clipboard like any other image, so clipboard managers and Windows clipboard history (Win+V) may keep it. Set `clipboard_history = false` to ask them not to. This is a request that cooperating tools honour. On Linux it sets the `x-kde-passwordManagerHint` marker; whether GNOME's XWayland bridge passes it on is not verified. On Windows it covers local history only. Windows cloud clipboard sync is always excluded.
 - **Edits do not remove the original from clipboard history.** The first auto-copy puts the unedited snip on the clipboard, and a clipboard manager may keep it. Later automatic copies while you edit ask managers not to keep them; the final state (on close or New) and an explicit Copy follow your `clipboard_history` setting. For sensitive snips set `auto_copy = false` and/or `clipboard_history = false`.
@@ -74,6 +92,7 @@ On a capture failure (code 3) a small error window opens when stderr is not a te
 - **Activation token.** To give the new window keyboard focus, `+ New` asks the desktop for a one-time activation token and passes it to the new process in `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`. It is used once, never printed or stored, and removed from every other child's environment.
 - **A lingering process holds the image.** On Linux the clipboard content belongs to the process that set it. After you close the window, `snip` stays alive without a window and keeps serving the image until another app copies something (it then exits by itself). Until then the image stays in that process's memory. Normally one such process exists, because the next snip replaces the previous one (see `+ New` above for the exception). Set `clipboard_linger_max_mins` to make it give up after N minutes; the clipboard is then empty. If you copied something else before closing the window, snip exits at once and does not touch your clipboard.
 - **Saving.** Files are written to a temporary name in the target folder and then renamed over the target, with mode 0644 for a new file (an existing file keeps its mode). If you type a name without extension, `.png` is added, and an existing file of that name is never overwritten.
+- **Window list (X11, Windows).** Window rectangles are read once at capture time and used only to highlight and cut from the frozen screenshot. No titles, names or process ids are read, stored or printed. xcap (Windows) reads such data internally while it lists windows, but snip never asks for it.
 - **No persistence.** snip keeps no history, no state files and no logs. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content or tokens.
 
 ## Measured
