@@ -6,8 +6,11 @@ Open **More > Settings** (or Ctrl+,) in the main window. Each control applies wh
 
 The Settings card is the only place SnipFast writes `config.toml`. The daemon, the snip and editor windows, the command line and the tray never write it. (The one other write is the one-time copy of an old `snip` config into the `snipfast` folder.) What a change does:
 
-- It reads the file again first. If the file is a link, belongs to another user, is not a plain file, is larger than 64 KiB or is not valid TOML, nothing is written. The card then shows one notice at the top and switches its controls off; SnipFast uses safe defaults. Edit the file by hand or delete it.
-- It changes only the key you changed. Your comments, the order of the lines, unknown keys and the line endings (Windows or Unix) stay. A file with an odd layout (quoted or dotted keys, multi-line values that contain key-like lines) is refused with "SnipFast cannot edit this config layout; edit it by hand" instead of risking your text.
+- It reads the file again first and then does one of three things.
+  - **A link, or a file of another user:** nothing is written. SnipFast still reads it (a dotfiles tool may own it), so its values apply; the card shows "config.toml is a link or belongs to another user. SnipFast reads it but never changes it. Edit it by hand." and switches its controls off.
+  - **Not a plain file (a folder, a pipe), larger than 64 KiB, unreadable or not valid TOML:** nothing is written and SnipFast runs on safe defaults. The card shows "config.toml cannot be used. SnipFast uses safe defaults. Fix it by hand or delete it." and switches its controls off.
+  - **No home folder (HOME or APPDATA not set):** the card says "No config folder".
+- It changes only the key you changed. Your comments, the order of the lines, unknown keys, a byte order mark and the line endings (Windows or Unix) stay. A file with an odd layout (quoted keys, or multi-line values that contain key-like lines) is refused with "SnipFast cannot edit this config layout; edit it by hand" instead of risking your text. A dotted key such as `a.auto_copy` belongs to another table and is left as it is. A new key goes after the last top-level key, below the end of a multi-line value.
 - It writes a temporary file next to the original and renames it over it. An existing file keeps its permissions; a new file is 0600 and a folder SnipFast creates is 0700 (Linux). It does not keep the owner, ACLs or extended attributes, and a hard link becomes a separate file.
 - Only on/off values, numbers and fixed words are ever written. The hotkey is not set from the card (edit it by hand).
 - If you edit the file at the same moment, different keys merge; if you replace the whole file between SnipFast's read and its rename, that one edit is lost.
@@ -32,7 +35,7 @@ clipboard_linger_max_mins = 0
 # joined with "+". A letter or digit needs a modifier. "" = no hotkey. On Wayland it is only a suggestion.
 hotkey = "Super+Shift+S"
 # Daemon only. The mode of snips the daemon starts: rect, window, free, full or video (Linux).
-# window on Wayland needs clipboard_history = true.
+# window on Wayland needs clipboard_history = true (otherwise the hotkey opens Rectangle).
 default_mode = "rect"
 # Settings > Theme. system (follows the desktop), light or dark. SNIPFAST_THEME=light|dark still wins.
 theme = "system"

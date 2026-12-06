@@ -116,7 +116,7 @@ See [docs/limitations.md](docs/limitations.md).
 | Set up the hotkey, tray and autostart | [Tray, hotkey and autostart](docs/daemon.md) |
 | Copy text from a snip | [Text recognition](docs/ocr.md) |
 | Record your screen | [Recording](docs/recording.md) |
-| Change the settings or read an exit code | [Configuration and exit codes](docs/configuration.md) |
+| Settings, configuration and exit codes | [Configuration and exit codes](docs/configuration.md) |
 | Understand what stays on your computer | [Privacy](docs/privacy.md) |
 | See the numbers | [Measurements](docs/measurements.md) |
 | Report a bug or propose a feature | [Contributing](CONTRIBUTING.md), then the issue forms on GitHub |
