@@ -193,7 +193,7 @@ pub fn ui(
                 });
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
-                        if ui::menu_item(ui, None, "Settings", false).clicked() {
+                        if ui::menu_item(ui, Some(ui::SETTINGS), "Settings", false).clicked() {
                             open_settings = true;
                         }
                         #[cfg(target_os = "linux")]

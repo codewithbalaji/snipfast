@@ -59,6 +59,7 @@ pub const MIC: Icon = regular(0xE7F9);
 pub const MIC_OFF: Icon = regular(0xE7FE);
 pub const SPEAKER: Icon = regular(0xEB42);
 pub const SPEAKER_OFF: Icon = regular(0xEB4F);
+pub const SETTINGS: Icon = regular(0xF6A9);
 
 /// Every icon with its manifest name (a test checks these against fluent-icons.txt; the gallery lists them).
 #[allow(dead_code)]
@@ -100,6 +101,7 @@ pub const ALL: &[(&str, Icon)] = &[
     ("m61-mic-off", MIC_OFF),
     ("m61-speaker", SPEAKER),
     ("m61-speaker-off", SPEAKER_OFF),
+    ("settings", SETTINGS),
 ];
 
 pub const FAMILY_REGULAR: &str = "fluent";

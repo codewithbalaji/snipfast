@@ -37,3 +37,4 @@ m61-speaker U+EB42 regular speaker_2_20
 m61-speaker-off U+EB4F regular speaker_off_20
 m61-chevron-down U+F2A1 regular chevron_down_12
 m61-dismiss U+F369 regular dismiss_20
+settings U+F6A9 regular settings_20
