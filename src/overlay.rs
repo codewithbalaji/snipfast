@@ -40,8 +40,9 @@ pub struct OverlayState {
     /// Window is offered (false on Wayland when clipboard_history is off, see `window_allowed`).
     window_ok: bool,
     warned: bool,
-    /// First pass that saw no monitor size (winit reports it a frame late; a long gap gets a warning).
-    none_since: Option<std::time::Instant>,
+    /// Per monitor: since when its size has been unknown or mismatched. Reset on a match; the warning
+    /// waits 1 s because winit reports the size (and on Wayland the fractional scale) a frame or two late.
+    bad_since: Vec<Option<std::time::Instant>>,
 }
 
 impl OverlayState {
@@ -59,6 +60,7 @@ impl OverlayState {
         };
         OverlayState {
             tex: vec![None; mons.len()],
+            bad_since: vec![None; mons.len()],
             mons,
             logical,
             mode,
@@ -66,7 +68,6 @@ impl OverlayState {
             hover: None,
             window_ok,
             warned: false,
-            none_since: None,
         }
     }
 
@@ -266,13 +267,16 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     let size = ctx.input(|inp| inp.viewport().monitor_size);
     let logical = st.logical.as_ref().and_then(|l| l.get(i).copied());
     let matches = monitor_matches(size, ppp, &mon, logical, crate::platform::wayland());
-    let unknown_long = size.is_none()
-        && st
-            .none_since
+    let bad_long = if matches {
+        st.bad_since[i] = None;
+        false
+    } else {
+        st.bad_since[i]
             .get_or_insert_with(std::time::Instant::now)
             .elapsed()
-            > std::time::Duration::from_secs(1);
-    if (unknown_long || (!matches && size.is_some())) && !st.warned {
+            > std::time::Duration::from_secs(1)
+    };
+    if bad_long && !st.warned {
         st.warned = true;
         eprintln!(
             "snip: a monitor did not match the captured layout or reports no size; it is shown dimmed only"
@@ -280,8 +284,9 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     }
     if !frozen_shown(i, matches) {
         painter.rect_filled(view, 0.0, Color32::from_gray(24));
-        if size.is_none() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100)); // winit reports it a frame late
+        if !st.warned {
+            // winit reports the size (and scale) a frame late; keep checking until it matches or we warned.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         return if esc {
             OverlayResult::Cancel
