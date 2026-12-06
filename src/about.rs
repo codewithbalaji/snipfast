@@ -222,7 +222,7 @@ fn shortcuts_page(ui: &mut Ui, p: &Palette, hotkey: &str) {
 }
 
 /// Title text in fake semibold (egui has no bold face; the same trick as `ui::hint`).
-fn semibold(ui: &mut Ui, text: &str, p: &Palette) {
+pub(crate) fn semibold(ui: &mut Ui, text: &str, p: &Palette) {
     let r = ui.label(RichText::new(text).size(19.0).color(p.text));
     ui.painter().text(
         r.rect.min + vec2(0.6, 0.0),

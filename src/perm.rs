@@ -2,7 +2,7 @@
 //! permission store holds an entry for the app id. This module is the only code that writes that entry, and only
 //! from the Allow and Remove clicks in the card (S-PERM). The onboarding marker only chooses which card is shown
 //! (S-MARKER). Nothing here runs from the daemon, a flag, the config or an environment variable.
-#![allow(dead_code)] // the card and callers arrive in the next commits
+#![allow(dead_code)] // callers arrive in the next commits
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -10,8 +10,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ashpd::zbus;
+use eframe::egui::{self, RichText, Ui};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::APP_ID;
+use crate::ui::{self, Palette};
 
 const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
@@ -214,6 +217,232 @@ pub fn write_marker(m: Marker) {
     }
 }
 
+// ---- the card --------------------------------------------------------------------------------------------------
+
+pub const CARD_W: f32 = 480.0;
+
+const CONSENT: &str = "Allow SnipFast to take screenshots. GNOME will stop asking before SnipFast captures your screen. SnipFast only captures when you start a snip (app, shortcut or tray). This applies to anything that runs as io.github.codewithbalaji.SnipFast, including the Flatpak. It stays until you remove it, also after you uninstall SnipFast. To remove it: More > Screenshot permission > Remove, or the command below.";
+
+const STORE_CALL: &str = "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore";
+
+fn grant_cmd() -> String {
+    format!("{STORE_CALL}.SetPermission screenshot true screenshot {APP_ID} \"['yes']\"")
+}
+
+fn revoke_cmd() -> String {
+    format!("{STORE_CALL}.DeletePermission screenshot screenshot {APP_ID}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    Allowed,
+    Later,
+    Never,
+    Removed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    Allow,
+    Remove,
+}
+
+/// Which buttons are on the card; a change re-arms the click guard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Buttons {
+    allow: bool,
+    remove: bool,
+    never: bool,
+    busy: bool,
+}
+
+pub struct CardState {
+    /// `None` while the read is still running.
+    perm: Option<Perm>,
+    get_rx: Option<mpsc::Receiver<Perm>>,
+    busy: Option<(Act, mpsc::Receiver<Result<(), String>>)>,
+    err: Option<String>,
+    /// When the current set of buttons was first painted.
+    shown: Option<Instant>,
+    set: Option<Buttons>,
+}
+
+impl CardState {
+    /// The failure path and Home start already know the answer.
+    pub fn known(p: Perm) -> Self {
+        CardState {
+            perm: Some(p),
+            get_rx: None,
+            busy: None,
+            err: None,
+            shown: None,
+            set: None,
+        }
+    }
+
+    /// The menu entry: reads the store (one `GetPermission`) while the card is open.
+    pub fn checking() -> Self {
+        CardState {
+            perm: None,
+            get_rx: Some(get_async()),
+            ..Self::known(Perm::Unknown)
+        }
+    }
+
+    /// True when the buttons may be clicked: `GUARD` after they were last (re)drawn.
+    fn touch(&mut self, now: Instant, set: Buttons) -> bool {
+        if self.set != Some(set) {
+            self.set = Some(set);
+            self.shown = Some(now);
+        }
+        self.shown.is_some_and(|t| armed(t, now))
+    }
+}
+
+/// Only an `Ok` from the store call becomes a choice; an error keeps the card open.
+fn settle(act: Act, res: Result<(), String>) -> Result<Choice, String> {
+    res.map(|()| match act {
+        Act::Allow => Choice::Allowed,
+        Act::Remove => Choice::Removed,
+    })
+}
+
+/// True when the window is on the native Wayland backend. An XWayland window could be clicked by any X11 client
+/// (XTest), so Allow and Remove are hidden there and only the commands are shown.
+pub fn wayland_backend(frame: &eframe::Frame) -> bool {
+    matches!(
+        frame.window_handle().map(|h| h.as_raw()),
+        Ok(RawWindowHandle::Wayland(_))
+    )
+}
+
+fn spawn(act: Act, st: &mut CardState) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The only two callers of allow() and remove().
+        let _ = tx.send(match act {
+            Act::Allow => allow(),
+            Act::Remove => remove(),
+        });
+    });
+    st.err = None;
+    st.busy = Some((act, rx));
+}
+
+/// The card contents (the caller supplies the frame). `failure`: opened by a refused snip, so Allow says "Allow and
+/// snip" and "Don't ask again" is offered. Esc and closing the window are `Later`, handled by the caller.
+pub fn card(
+    ui: &mut Ui,
+    p: &Palette,
+    st: &mut CardState,
+    failure: bool,
+    wayland_backend: bool,
+) -> Option<Choice> {
+    let ctx = ui.ctx().clone();
+    if let Some(rx) = &st.get_rx
+        && let Ok(v) = rx.try_recv()
+    {
+        st.perm = Some(v);
+        st.get_rx = None;
+    }
+    let polled = match &st.busy {
+        Some((act, rx)) => match rx.try_recv() {
+            Ok(r) => Some((*act, r)),
+            Err(mpsc::TryRecvError::Disconnected) => Some((
+                *act,
+                Err("The permission call stopped unexpectedly.".into()),
+            )),
+            Err(mpsc::TryRecvError::Empty) => None,
+        },
+        None => None,
+    };
+    if let Some((act, res)) = polled {
+        st.busy = None;
+        match settle(act, res) {
+            Ok(c) => return Some(c),
+            Err(e) => st.err = Some(e),
+        }
+    }
+    let mut choice = None;
+    ui.set_width(CARD_W);
+    ui.spacing_mut().item_spacing.y = 8.0;
+    crate::about::semibold(ui, "Screenshot permission", p);
+    ui.label(RichText::new(CONSENT).color(p.text_dim));
+    if st.perm == Some(Perm::No) {
+        ui.label("You turned this off earlier.");
+    }
+    let status = match st.perm {
+        None => "Checking...",
+        Some(Perm::Yes) => "Allowed",
+        Some(Perm::No) => "Turned off",
+        Some(Perm::Unset) => "Not set",
+        Some(Perm::Unknown) => "Unknown",
+    };
+    ui.label(format!("Status: {status}"));
+    for (what, cmd) in [("Allow:", grant_cmd()), ("Remove:", revoke_cmd())] {
+        ui.label(RichText::new(what).color(p.text_dim));
+        ui.label(RichText::new(cmd).monospace().size(12.0));
+    }
+    if let Some(e) = &st.err {
+        ui.label(
+            RichText::new(format!(
+                "Could not save it: {e} Use the command above instead."
+            ))
+            .color(p.accent),
+        );
+    }
+    ui.add_space(6.0);
+    let known = st.perm;
+    let set = Buttons {
+        allow: wayland_backend && known.is_some_and(|k| k != Perm::Yes),
+        remove: wayland_backend && matches!(known, Some(Perm::Yes | Perm::No)),
+        never: failure,
+        busy: st.busy.is_some(),
+    };
+    let on = st.touch(Instant::now(), set) && !set.busy;
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(on, |ui| {
+            if set.allow {
+                let label = if failure { "Allow and snip" } else { "Allow" };
+                if ui::icon_text_button(ui, ui::CHECKMARK, None, label, "Allow screenshots")
+                    .clicked()
+                {
+                    spawn(Act::Allow, st);
+                }
+            }
+            if set.remove
+                && ui::icon_text_button(ui, ui::DISMISS, None, "Remove", "Remove the permission")
+                    .clicked()
+            {
+                spawn(Act::Remove, st);
+            }
+            if ui::icon_text_button(ui, ui::DISMISS, None, "Later", "Close (Esc)").clicked() {
+                choice = Some(Choice::Later);
+            }
+            if set.never {
+                let r = ui.add(
+                    egui::Label::new(
+                        RichText::new("Don't ask again")
+                            .color(p.text_dim)
+                            .underline(),
+                    )
+                    .sense(egui::Sense::click()),
+                );
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    choice = Some(Choice::Never);
+                }
+            }
+        });
+        if set.busy {
+            ui.label(RichText::new("Saving...").color(p.text_dim));
+        }
+    });
+    if !on || st.get_rx.is_some() || set.busy {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+    choice
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +581,43 @@ mod tests {
         assert!(!armed(t, t + Duration::from_millis(499)));
         assert!(armed(t, t + Duration::from_millis(500)));
         assert!(!armed(t + Duration::from_secs(1), t)); // clock going back: not armed
+    }
+
+    #[test]
+    fn settle_makes_a_choice_only_from_ok() {
+        assert_eq!(settle(Act::Allow, Ok(())), Ok(Choice::Allowed));
+        assert_eq!(settle(Act::Remove, Ok(())), Ok(Choice::Removed));
+        assert_eq!(settle(Act::Allow, Err("boom".into())), Err("boom".into()));
+        assert!(settle(Act::Remove, Err("x".into())).is_err());
+    }
+
+    #[test]
+    fn click_guard_rearms_when_the_buttons_change() {
+        let b = |allow| Buttons {
+            allow,
+            remove: false,
+            never: false,
+            busy: false,
+        };
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut st = CardState::known(Perm::Unset);
+        assert!(!st.touch(t, b(false))); // first painted frame
+        assert!(!st.touch(t + ms(499), b(false)));
+        assert!(st.touch(t + ms(500), b(false)));
+        // The status arrives and Allow appears: guard starts again.
+        assert!(!st.touch(t + ms(600), b(true)));
+        assert!(!st.touch(t + ms(1099), b(true)));
+        assert!(st.touch(t + ms(1100), b(true)));
+    }
+
+    #[test]
+    fn commands_name_only_our_entry() {
+        let (g, r) = (grant_cmd(), revoke_cmd());
+        assert!(
+            g.contains(&format!(" screenshot {APP_ID} \"['yes']\"")) && g.contains("SetPermission")
+        );
+        assert!(r.ends_with(&format!("DeletePermission screenshot screenshot {APP_ID}")));
+        assert!(CONSENT.contains(APP_ID));
     }
 }
