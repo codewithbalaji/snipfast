@@ -283,6 +283,11 @@ impl eframe::App for App<'_> {
         if let Some((img, mode, ppp)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));
             self.out.exit = 0;
+            // Free the desktop image (and overlay textures) before the editor allocates its own copies.
+            self.stage = Stage::Home(HomeState {
+                mode: args.mode,
+                delay: args.delay,
+            });
             let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
             morph_to_editor(&ctx, &mut st);
             self.stage = Stage::Editor(Box::new(st));

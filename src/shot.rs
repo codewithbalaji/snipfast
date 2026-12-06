@@ -1,3 +1,4 @@
+use eframe::egui;
 use image::{RgbaImage, imageops};
 use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 
@@ -12,9 +13,58 @@ pub struct Shot {
     pub windows: Option<Vec<PxRect>>,
 }
 
-/// Largest texture side we upload. egui_glow panics above GL_MAX_TEXTURE_SIZE (driver value, 8192 on older
-/// GPUs, 16384+ on current ones); 8192 is the common floor for desktop GL. Not verified on a GPU below 8192.
+/// Largest texture side we ever upload. egui_glow panics above GL_MAX_TEXTURE_SIZE (driver value, 8192 on older
+/// GPUs, 16384+ on current ones), so uploads use `tex_limit` (the real value, capped here) and downscale above it.
 pub const MAX_TEX: u32 = 8192;
+
+/// Side limit for one uploaded texture: the GPU's real limit (egui `max_texture_side`), at most MAX_TEX, at least 1.
+pub fn tex_limit(gpu: usize) -> u32 {
+    gpu.clamp(1, MAX_TEX as usize) as u32
+}
+
+/// Size to show a `w` x `h` image at when a texture side may not exceed `limit` (aspect kept, long side = limit).
+/// None = it fits as is. Display only: the image itself is never resized.
+pub fn display_size(w: u32, h: u32, limit: u32) -> Option<(u32, u32)> {
+    let big = w.max(h);
+    (big > limit).then(|| {
+        let k = limit as f32 / big as f32;
+        (
+            ((w as f32 * k) as u32).max(1),
+            ((h as f32 * k) as u32).max(1),
+        )
+    })
+}
+
+/// Texture pixels for area `r` of `img`, downscaled for display if a side exceeds `limit`. The whole image is read in
+/// place (no crop copy); a sub-area is cropped first.
+pub fn tex_image(img: &RgbaImage, r: MonRect, limit: u32) -> egui::ColorImage {
+    let whole = (r.x, r.y, r.w, r.h) == (0, 0, img.width(), img.height());
+    let (cropped, owned);
+    let src = if whole {
+        img
+    } else {
+        cropped = imageops::crop_imm(img, r.x, r.y, r.w, r.h).to_image();
+        &cropped
+    };
+    let (w, h, raw) = match display_size(r.w, r.h, limit) {
+        Some((dw, dh)) => {
+            owned = imageops::resize(src, dw, dh, imageops::FilterType::Triangle);
+            (dw, dh, owned.as_raw())
+        }
+        None => (r.w, r.h, src.as_raw()),
+    };
+    egui::ColorImage::from_rgba_unmultiplied([w as _, h as _], raw)
+}
+
+/// Full mode: the whole image moves out of `shot` when `rect` is all of it (no copy), else `rect` is cut.
+pub fn take_full(shot: Shot, rect: &MonRect) -> Option<RgbaImage> {
+    let (w, h) = shot.image.dimensions();
+    if (rect.x, rect.y, rect.w, rect.h) == (0, 0, w, h) {
+        (w > 0 && h > 0).then_some(shot.image)
+    } else {
+        cut(&shot, rect, &Selection::Full)
+    }
+}
 
 pub fn fits(w: u32, h: u32) -> bool {
     w <= MAX_TEX && h <= MAX_TEX
@@ -412,6 +462,76 @@ mod tests {
         assert_eq!(window_at(&wins, [80.0, 80.0]), Some(wins[1]));
         assert_eq!(window_at(&wins, [100.0, 50.0]), None, "right edge excluded");
         assert_eq!(window_at(&[], [1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn tex_limit_is_the_gpu_value_capped_and_never_zero() {
+        assert_eq!(tex_limit(4096), 4096, "a small GPU wins");
+        assert_eq!(tex_limit(16384), MAX_TEX, "capped");
+        assert_eq!(tex_limit(0), 1);
+    }
+
+    #[test]
+    fn display_size_only_shrinks_above_the_limit() {
+        assert_eq!(display_size(4096, 100, 4096), None);
+        assert_eq!(display_size(5000, 2500, 2500), Some((2500, 1250)));
+        assert_eq!(display_size(100, 8000, 4000), Some((50, 4000)));
+        assert_eq!(display_size(10_000, 1, 100), Some((100, 1)), "never 0");
+    }
+
+    #[test]
+    fn tex_image_whole_crop_and_downscale() {
+        let src = RgbaImage::from_fn(8, 4, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+        let r = |x, y, w, h| MonRect { x, y, w, h };
+        let whole = tex_image(&src, r(0, 0, 8, 4), 100);
+        assert_eq!(whole.resolution(), [8, 4]);
+        assert_eq!(whole.pixels()[9].to_array(), [1, 1, 7, 255]);
+        let part = tex_image(&src, r(2, 1, 3, 2), 100);
+        assert_eq!(part.resolution(), [3, 2]);
+        assert_eq!(part.pixels()[0].to_array(), [2, 1, 7, 255]);
+        let small = tex_image(&src, r(0, 0, 8, 4), 4);
+        assert_eq!(small.resolution(), [4, 2], "display only");
+        assert_eq!(src.dimensions(), (8, 4), "source untouched");
+    }
+
+    #[test]
+    fn take_full_moves_the_whole_image_and_cuts_a_part() {
+        let s = shot(200, 100);
+        let ptr = s.image.as_raw().as_ptr();
+        let whole = take_full(
+            s,
+            &MonRect {
+                x: 0,
+                y: 0,
+                w: 200,
+                h: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!(whole.as_raw().as_ptr(), ptr, "moved, not copied");
+        let part = take_full(
+            shot(200, 100),
+            &MonRect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 100,
+            },
+        )
+        .unwrap();
+        assert_eq!(part.dimensions(), (100, 100));
+        assert!(
+            take_full(
+                shot(0, 0),
+                &MonRect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]

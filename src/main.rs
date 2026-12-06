@@ -325,13 +325,13 @@ fn run_capture(args: Args) -> ExitCode {
         _ => None,
     };
     let (app, viewport) = if let Some(rect) = direct {
-        let img = shot::cut(&shot, &rect, &shot::Selection::Full)
-            .filter(|i| shot::fits(i.width(), i.height()));
+        // Moves the image out of `shot` for a whole-desktop rect; the rest of `shot` is freed here either way, so
+        // the whole-desktop image is not held through the editor or the clipboard linger.
+        let img = shot::take_full(shot, &rect).filter(|i| shot::fits(i.width(), i.height()));
         let Some(img) = img else {
             report("Capture returned an empty or too large image (limit 8192 px).");
             return ExitCode::from(EXIT_CAPTURE);
         };
-        drop(shot); // the whole-desktop image is not needed through the clipboard linger
         let vp = egui::ViewportBuilder::default()
             .with_title("Snip")
             .with_inner_size([900.0, 600.0]);

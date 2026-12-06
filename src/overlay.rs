@@ -2,7 +2,7 @@
 //! crosshair, a floating toolbar on monitor 0, rect / window / freeform / full selection.
 use crate::Mode;
 use crate::shot::{
-    MAX_TEX, MonRect, PxRect, Selection, Shot, full_rect, rect_from_drag, window_at,
+    MonRect, PxRect, Selection, Shot, full_rect, rect_from_drag, tex_image, tex_limit, window_at,
 };
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Shape, Stroke,
@@ -236,21 +236,12 @@ fn finish(d: Drag, view: Rect, mon: &MonRect) -> Option<Selection> {
 
 /// Frozen slice of monitor `m` as a texture; downscaled (display only) if one side exceeds the GPU limit.
 fn load_slice(ctx: &egui::Context, shot: &Shot, m: &MonRect) -> egui::TextureHandle {
-    let mut slice = image::imageops::crop_imm(&shot.image, m.x, m.y, m.w, m.h).to_image();
-    let big = slice.width().max(slice.height());
-    if big > MAX_TEX {
-        let k = MAX_TEX as f32 / big as f32;
-        let (w, h) = (
-            ((slice.width() as f32 * k) as u32).max(1),
-            ((slice.height() as f32 * k) as u32).max(1),
-        );
-        slice = image::imageops::resize(&slice, w, h, image::imageops::FilterType::Triangle);
-    }
-    let ci = egui::ColorImage::from_rgba_unmultiplied(
-        [slice.width() as _, slice.height() as _],
-        slice.as_raw(),
-    );
-    ctx.load_texture("shot", ci, Default::default())
+    let limit = tex_limit(ctx.input(|i| i.max_texture_side));
+    ctx.load_texture(
+        "shot",
+        tex_image(&shot.image, *m, limit),
+        Default::default(),
+    )
 }
 
 /// One monitor's overlay window (`i` = winit monitor index, `st.count()` > `i`). Called once per window per pass.
