@@ -207,6 +207,26 @@ pub fn spawn_exe(
     Ok(())
 }
 
+/// Linux: the main window also starts the tray and hotkey daemon unless one holds the lock. Fire and forget: a failure
+/// only prints one fixed line, the window still opens.
+#[cfg(target_os = "linux")]
+fn start_daemon() {
+    if daemon::running() {
+        return;
+    }
+    let live = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)); // Some(..) = stdin null, cwd "/"
+    let s = app::Spawn {
+        args: vec!["--daemon".into()],
+        token: None,
+    };
+    let started = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|exe| spawn_exe(&exe, s, Some(&live)));
+    if started.is_err() {
+        eprintln!("snip: could not start the tray daemon");
+    }
+}
+
 /// Run the pending spawn, if any. On failure: stderr and an error window headed `what`; true if it failed.
 fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     let Some(s) = spawn else { return false };
@@ -353,6 +373,8 @@ fn run_home(args: Args) -> ExitCode {
         report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
+    #[cfg(target_os = "linux")]
+    start_daemon();
     let mut clip = clip::Clip::default();
     let mut out = app::Outcome {
         exit: EXIT_DONE,

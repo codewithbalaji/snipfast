@@ -215,7 +215,8 @@ pub fn take_lock(path: &Path, make_dir: bool) -> io::Result<Option<File>> {
     }
 }
 
-fn acquire_lock() -> io::Result<Option<File>> {
+/// The lock file and whether its folder must be made (the state folder; the runtime dir exists already).
+fn lock_target() -> io::Result<(PathBuf, bool)> {
     let uid = my_uid()?;
     let runtime =
         config::abs(std::env::var_os("XDG_RUNTIME_DIR")).filter(|d| runtime_dir_ok(d, uid));
@@ -226,7 +227,22 @@ fn acquire_lock() -> io::Result<Option<File>> {
         std::env::var_os("HOME"),
     )
     .ok_or_else(|| io::Error::other("no runtime, state or home folder for the lock"))?;
+    Ok((path, make_dir))
+}
+
+fn acquire_lock() -> io::Result<Option<File>> {
+    let (path, make_dir) = lock_target()?;
     take_lock(&path, make_dir)
+}
+
+/// True if another daemon holds the lock now. The probe fd is dropped at once. Any error counts as "not running":
+/// the daemon we then start reports the real problem itself.
+pub fn running() -> bool {
+    lock_target().is_ok_and(|(p, m)| held(&p, m))
+}
+
+fn held(path: &Path, make_dir: bool) -> bool {
+    take_lock(path, make_dir).is_ok_and(|f| f.is_none())
 }
 
 // ---- hotkey threads ----
@@ -718,6 +734,16 @@ mod tests {
         assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
         drop(first);
         assert!(take_lock(&p, true).unwrap().is_some());
+    }
+
+    #[test]
+    fn held_while_another_fd_has_the_lock() {
+        let p = tmp("held").join("snip").join("daemon.lock");
+        assert!(!held(&p, true));
+        let first = take_lock(&p, true).unwrap();
+        assert!(held(&p, true));
+        drop(first);
+        assert!(!held(&p, true), "the probe must not keep the lock");
     }
 
     #[test]

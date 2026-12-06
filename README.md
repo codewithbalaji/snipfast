@@ -43,7 +43,7 @@ One overlay window per monitor; the toolbar is on the first one (winit's monitor
 
 ## Daemon (tray and hotkey, Linux)
 
-`snip --daemon` is a small resident process with no window. Pressing the hotkey, a left click on the tray icon, or the menu entry "New snip" starts `snip --capture --mode <default_mode>` as a separate process. Quit in the tray menu stops the daemon. Only one daemon runs at a time: a second `snip --daemon` prints "already running" and exits 0. Run it with the absolute path of the binary, and keep the binary somewhere only you can write (for example `~/.local/bin`).
+`snip --daemon` is a small resident process with no window. Pressing the hotkey, a left click on the tray icon, or the menu entry "New snip" starts `snip --capture --mode <default_mode>` as a separate process. Quit in the tray menu stops the daemon. Only one daemon runs at a time: a second `snip --daemon` prints "already running" and exits 0. On Linux, opening Snip from the app grid (or `snip` with no arguments) also starts the daemon if it is not running, so the tray icon and hotkey stay after you close the window (Quit in the tray stops it); autostart is only needed to have them from login. Run it with the absolute path of the binary, and keep the binary somewhere only you can write (for example `~/.local/bin`).
 
 **One-time setup on GNOME Wayland** (tested on GNOME 50 only; KDE is not checked):
 
