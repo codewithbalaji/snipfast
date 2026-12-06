@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>SnipFast</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF8F5E"/>
+      <stop offset="1" stop-color="#E8590C"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#g)"/>
+  <path d="M62 102V82a20 20 0 0 1 20-20h20M154 62h20a20 20 0 0 1 20 20v20M194 154v20a20 20 0 0 1-20 20h-20M102 194H82a20 20 0 0 1-20-20v-20" fill="none" stroke="#fff" stroke-width="20" stroke-linecap="round"/>
+  <path d="M143 76 94 140h30l-11 42 49-66h-30z" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/>
+</svg>
