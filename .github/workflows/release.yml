@@ -82,39 +82,9 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  windows:
-    name: Windows x86_64 (zip, experimental)
-    runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --no-self-update
-      - name: Build
-        run: cargo build --release --locked
-      - name: Package zip
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${TAG#v}"
-          D="snipfast-$VERSION-windows-x86_64"
-          mkdir -p "dist/$D"
-          cp target/release/snipfast.exe LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md "dist/$D/"
-          (cd dist && 7z a -tzip "$D.zip" "$D" > /dev/null)
-          rm -r "dist/$D"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows
-          path: dist/*
-          if-no-files-found: error
-
   release:
     name: Checksums, provenance, draft release
-    needs: [linux, windows]
+    needs: [linux]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -140,10 +110,9 @@ jobs:
           subject-path: |
             dist/*.tar.gz
             dist/*.deb
-            dist/*.zip
             dist/SHA256SUMS
       - name: Draft release
         run: |
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "SnipFast ${TAG#v}" \
-            --notes "Draft. Fill in from CHANGELOG.md. Windows build is experimental (compiles, not run). Verify downloads with SHA256SUMS or gh attestation verify."
+            --notes "Draft. Fill in from CHANGELOG.md. Verify downloads with SHA256SUMS or gh attestation verify."
