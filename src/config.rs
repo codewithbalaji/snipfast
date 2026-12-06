@@ -141,9 +141,45 @@ fn migrate_old_config(path: &Path) {
 /// Larger files are refused (a real config is a few hundred bytes).
 const CONFIG_MAX: u64 = 64 << 10;
 
-/// Shown by the Settings card when the file cannot be read or changed. Fixed: never file content.
-const CANNOT_USE: &str = "config.toml cannot be used here (a link, unreadable or invalid)";
-const NO_FOLDER: &str = "No config folder (HOME or APPDATA is not set)";
+/// Why the Settings card cannot change the file. Fixed texts: never file content.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// A link or another user's file: still read (a dotfiles tool may own it), never changed.
+    Link,
+    /// Not a plain file, too large, unreadable or invalid: SnipFast runs on safe defaults.
+    Bad,
+    NoFolder,
+}
+
+impl Why {
+    pub fn title(self) -> &'static str {
+        match self {
+            Why::Link => "config.toml is a link or belongs to another user",
+            Why::Bad => "config.toml cannot be used",
+            Why::NoFolder => "No config folder",
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            Why::Link => "SnipFast reads it but never changes it. Edit it by hand.",
+            Why::Bad => "SnipFast uses safe defaults. Fix it by hand or delete it.",
+            Why::NoFolder => "Set HOME (or APPDATA on Windows).",
+        }
+    }
+}
+
+/// `read_text` errors for a link or a file of another user.
+const E_LINK: &str = "is a link or not yours";
+
+fn why(read_err: &str) -> Why {
+    if read_err == E_LINK {
+        Why::Link
+    } else {
+        Why::Bad
+    }
+}
+
 const LAYOUT: &str = "SnipFast cannot edit this config layout; edit it by hand";
 
 /// Only files of ours may be rewritten.
@@ -164,6 +200,9 @@ fn read_text(path: &Path, write: bool) -> Result<Option<String>, &'static str> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("cannot be read"),
     };
+    if write && meta.file_type().is_symlink() {
+        return Err(E_LINK);
+    }
     // Before open: a FIFO or device would block or never end.
     if !meta.is_file() {
         return Err("not a regular file");
@@ -172,7 +211,7 @@ fn read_text(path: &Path, write: bool) -> Result<Option<String>, &'static str> {
     {
         use std::os::unix::fs::MetadataExt;
         if write && !owner_ok(meta.uid(), crate::child::my_uid()) {
-            return Err("not owned by you");
+            return Err(E_LINK);
         }
     }
     let f = std::fs::File::open(path).map_err(|_| "cannot be read")?;
@@ -196,18 +235,23 @@ fn read_text(path: &Path, write: bool) -> Result<Option<String>, &'static str> {
 
 /// The error's message and line number only. toml's `Display` prints the source line, and the file may be
 /// somebody else's (a link): never `{e}` or `{e:?}` on a `toml::de::Error`. The message itself can echo the offending
-/// value (`invalid type: string "..."`), so it is cut at its first quote or backtick.
+/// value (`invalid type: string "..."`), so it is cut at its first quote or backtick, then reduced to plain words
+/// (letters, digits, space and ` ,:()-`) of at most 80 characters.
 fn describe(text: &str, e: &toml::de::Error) -> String {
     let line = e
         .span()
         .and_then(|s| text.get(..s.start))
         .map(|t| t.matches('\n').count() + 1);
-    let msg = e
+    let msg: String = e
         .message()
         .split(['"', '`'])
         .next()
         .unwrap_or("")
-        .trim_end();
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " ,:()-".contains(*c))
+        .take(80)
+        .collect();
+    let msg = msg.trim_end();
     match line {
         Some(n) => format!("{msg} (line {n})"),
         None => msg.to_string(),
@@ -261,12 +305,23 @@ fn values(c: &Config) -> [(&'static str, String); 6] {
 
 const HEADER: &str = "# SnipFast settings. Settings writes only the keys you change; you can also edit this file (docs/configuration.md).";
 
+/// A line without its leading blanks and byte order mark (a Notepad file starts with one; it is kept in the output).
+fn lead(l: &str) -> &str {
+    l.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
 /// Index of the first line that starts a table (the end of the top-level keys).
 fn top_end(lines: &[String]) -> usize {
     lines
         .iter()
-        .position(|l| l.trim_start().starts_with('['))
+        .position(|l| lead(l).starts_with('['))
         .unwrap_or(lines.len())
+}
+
+/// The line starts a multi-line array, inline table or string: the key's value goes on after it.
+fn opens_value(l: &str) -> bool {
+    let v = l.split_once('=').map_or("", |(_, v)| v).trim_end();
+    v.ends_with(['[', '{', ',']) || v.contains("\"\"\"") || v.contains("'''")
 }
 
 /// `text` with only the keys that differ between `old` and `new` set; everything else stays byte for byte (comments,
@@ -284,13 +339,14 @@ pub fn patch(text: &str, old: &Config, new: &Config) -> Result<String, &'static 
             continue;
         }
         let end = top_end(&lines);
-        let at = lines[..end]
-            .iter()
-            .position(|l| l.split_once('=').is_some_and(|(key, _)| key.trim() == k));
+        let at = lines[..end].iter().position(|l| {
+            l.split_once('=')
+                .is_some_and(|(key, _)| lead(key).trim_end() == k)
+        });
         match at {
             Some(i) => {
                 let l = &lines[i];
-                let indent = &l[..l.len() - l.trim_start().len()];
+                let indent = &l[..l.len() - lead(l).len()];
                 // Patchable values never contain '#', so the first one after '=' starts the comment.
                 let rest = l.split_once('=').map_or("", |(_, r)| r);
                 let note = rest
@@ -299,9 +355,11 @@ pub fn patch(text: &str, old: &Config, new: &Config) -> Result<String, &'static 
                 lines[i] = format!("{indent}{k} = {b}{note}");
             }
             None => {
+                // After the last top-level key, but past the end of a multi-line value it opens (else before the table).
                 let after = lines[..end]
                     .iter()
-                    .rposition(|l| !l.trim_start().starts_with('#') && l.contains('='))
+                    .rposition(|l| !lead(l).starts_with('#') && l.contains('='))
+                    .filter(|&i| !opens_value(&lines[i]))
                     .map_or(end, |i| i + 1);
                 lines.insert(after, format!("{k} = {b}"));
             }
@@ -323,26 +381,37 @@ pub fn patch(text: &str, old: &Config, new: &Config) -> Result<String, &'static 
     Ok(out)
 }
 
-/// Can the file be changed? Used when the Settings card opens: Err is a fixed message for its banner.
-pub fn check_at(path: &Path) -> Result<Config, &'static str> {
+/// Can the file be changed? Used when the Settings card opens: Err says why, for its banner.
+pub fn check_at(path: &Path) -> Result<Config, Why> {
     match read_text(path, true) {
         Ok(None) => Ok(Config::default()),
-        Ok(Some(t)) => parse(&t).map_err(|_| CANNOT_USE),
-        Err(_) => Err(CANNOT_USE),
+        Ok(Some(t)) => parse(&t).map_err(|_| Why::Bad),
+        Err(e) => Err(why(e)),
     }
 }
 
-pub fn check() -> Result<Config, &'static str> {
-    check_at(&config_path().ok_or(NO_FOLDER)?)
+pub fn check() -> Result<Config, Why> {
+    check_at(&config_path().ok_or(Why::NoFolder)?)
+}
+
+/// The words for a failed write: fixed, no path and no file content.
+fn io_words(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied => "permission denied",
+        ReadOnlyFilesystem => "the disk is read-only",
+        StorageFull => "the disk is full",
+        _ => "the file could not be written",
+    }
 }
 
 /// Read the current file, let `f` change one field, write only that key. The only writer of config.toml: called only
 /// from the Settings card. Nothing is written when nothing changed or the file cannot be used.
 pub fn set_at(path: &Path, f: impl FnOnce(&mut Config)) -> Result<Config, String> {
-    let text = read_text(path, true).map_err(|_| CANNOT_USE)?;
+    let text = read_text(path, true).map_err(|e| why(e).title())?;
     let old = match &text {
         None => Config::default(),
-        Some(t) => parse(t).map_err(|_| CANNOT_USE)?,
+        Some(t) => parse(t).map_err(|_| Why::Bad.title())?,
     };
     let mut new = old.clone();
     f(&mut new);
@@ -351,14 +420,16 @@ pub fn set_at(path: &Path, f: impl FnOnce(&mut Config)) -> Result<Config, String
     }
     let out = patch(text.as_deref().unwrap_or(""), &old, &new)?;
     if let Some(dir) = path.parent().filter(|d| !d.exists()) {
-        make_dir(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+        make_dir(dir)
+            .map_err(|e| format!("Could not create the config folder: {}.", io_words(&e)))?;
     }
-    crate::export::save_atomic_mode(path, out.as_bytes(), 0o600)?;
+    crate::export::save_atomic_io(path, out.as_bytes(), 0o600)
+        .map_err(|e| format!("Could not save config.toml: {}.", io_words(&e)))?;
     Ok(new)
 }
 
 pub fn set(f: impl FnOnce(&mut Config)) -> Result<Config, String> {
-    set_at(&config_path().ok_or(NO_FOLDER)?, f)
+    set_at(&config_path().ok_or(Why::NoFolder.title())?, f)
 }
 
 #[cfg(test)]
@@ -369,7 +440,8 @@ mod tests {
     fn old_config_is_copied_once() {
         let base = std::env::temp_dir().join(format!("snipfast-cfg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(base.join("snip")).unwrap();
+        private_dir(&base);
+        std::fs::create_dir(base.join("snip")).unwrap();
         std::fs::write(base.join("snip").join("config.toml"), "auto_copy = false\n").unwrap();
         let new = base.join("snipfast").join("config.toml");
         migrate_old_config(&new);
@@ -457,6 +529,17 @@ mod tests {
         assert!(parse("auto_copy = ").is_err());
     }
 
+    /// A new, empty, private (0700 on Unix) folder; panics if the path already exists.
+    fn private_dir(d: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(d).unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(d).unwrap();
+    }
+
     /// A fresh temp folder per test (never the real config path), removed on drop.
     struct Tmp(PathBuf);
     impl Tmp {
@@ -464,7 +547,7 @@ mod tests {
             let d =
                 std::env::temp_dir().join(format!("snipfast-cfgset-{}-{tag}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).unwrap();
+            private_dir(&d); // create_dir, not _all: a planted path makes the test fail instead of being used
             Tmp(d)
         }
         fn file(&self) -> PathBuf {
@@ -569,16 +652,43 @@ mod tests {
     }
 
     #[test]
-    fn patch_bom_is_kept_or_refused_never_stripped() {
+    fn patch_keeps_a_bom_and_edits_the_line_after_it() {
         let c = with(|c| c.auto_copy = false);
         // BOM then a comment: the BOM stays.
-        if let Ok(old) = parse("\u{feff}# c\n") {
-            let out = patch("\u{feff}# c\n", &old, &c).unwrap();
-            assert!(out.starts_with('\u{feff}'));
-        }
-        // BOM on the key's own line: the key is not recognised, the insert would duplicate it: refused.
-        if let Ok(old) = parse("\u{feff}auto_copy = true\n") {
-            assert_eq!(patch("\u{feff}auto_copy = true\n", &old, &c), Err(LAYOUT));
+        let t = "\u{feff}# c\n";
+        let out = patch(t, &parse(t).expect("parses"), &c).unwrap();
+        assert_eq!(out, "\u{feff}# c\nauto_copy = false\n");
+        // BOM on the key's own line (Notepad): the key is found and edited, the BOM stays.
+        let t = "\u{feff}auto_copy = true\nx = 1\n";
+        let out = patch(t, &parse(t).expect("parses"), &c).unwrap();
+        assert_eq!(out, "\u{feff}auto_copy = false\nx = 1\n");
+        // BOM on a table header: the key would go above it and push the BOM off the start: refused, never mangled.
+        let t = "\u{feff}[t]\nx = 1\n";
+        assert_eq!(patch(t, &parse(t).expect("parses"), &c), Err(LAYOUT));
+    }
+
+    #[test]
+    fn patch_adds_a_key_after_a_multi_line_value() {
+        let c = with(|c| c.auto_copy = false);
+        for (t, want) in [
+            (
+                "x = [\n  1,\n  2,\n]\n",
+                "x = [\n  1,\n  2,\n]\nauto_copy = false\n",
+            ),
+            (
+                "x = [\n  1,\n]\n[t]\ny = 1\n",
+                "x = [\n  1,\n]\nauto_copy = false\n[t]\ny = 1\n",
+            ),
+            (
+                "x = \"\"\"\na\nb\"\"\"\n",
+                "x = \"\"\"\na\nb\"\"\"\nauto_copy = false\n",
+            ),
+        ] {
+            assert_eq!(
+                patch(t, &parse(t).expect("parses"), &c).as_deref(),
+                Ok(want),
+                "{t:?}"
+            );
         }
     }
 
@@ -590,10 +700,9 @@ mod tests {
             "x = \"\"\"\nauto_copy = true\n\"\"\"\n", // key-like line inside a multi-line string
             "x = \"\"\"\nauto_copy = true\n\"\"\"\nauto_copy = true\n",
             "x = [\n  1,\n[2],\n]\n", // array line starting with [
-            "x = {\n a = 1,\n}\n",    // multi-line inline table
             "x = \"\"\"\nclipboard_history = true\n\"\"\"\n", // key absent, string holds another key
         ] {
-            let Ok(old) = parse(text) else { continue }; // refused earlier, at read
+            let old = parse(text).expect("parses");
             assert_eq!(patch(text, &old, &off), Err(LAYOUT), "{text:?}");
         }
         // a dotted key is a different key (a table `a`): left alone, the real key is added
@@ -770,10 +879,10 @@ mod tests {
         std::fs::write(&target, "auto_copy = true\n").unwrap();
         let link = d.file();
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(check_at(&link), Err(CANNOT_USE));
+        assert_eq!(check_at(&link), Err(Why::Link));
         assert_eq!(
             set_at(&link, |c| c.auto_copy = false),
-            Err(CANNOT_USE.to_string())
+            Err(Why::Link.title().to_string())
         );
         assert_eq!(
             std::fs::read_to_string(&target).unwrap(),
@@ -793,7 +902,7 @@ mod tests {
         let f = d.file();
         for text in ["auto_copy = \"yes\"\n", "auto_copy = \n", "[[\n"] {
             std::fs::write(&f, text).unwrap();
-            assert_eq!(check_at(&f), Err(CANNOT_USE));
+            assert_eq!(check_at(&f), Err(Why::Bad));
             assert!(set_at(&f, |c| c.auto_copy = false).is_err());
             assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
         }
@@ -817,6 +926,47 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(m & 0o777 & !0o700, 0);
+    }
+
+    #[test]
+    fn banner_texts_and_save_errors_are_short_fixed_words() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(why(E_LINK), Why::Link);
+        assert_eq!(why("larger than 64 KiB"), Why::Bad);
+        for w in [Why::Link, Why::Bad, Why::NoFolder] {
+            assert!(!w.title().is_empty() && !w.note().is_empty());
+        }
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::PermissionDenied)),
+            "permission denied"
+        );
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::ReadOnlyFilesystem)),
+            "the disk is read-only"
+        );
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::StorageFull)),
+            "the disk is full"
+        );
+        assert_eq!(
+            io_words(&Error::other("/secret/path")),
+            "the file could not be written"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_names_no_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = Tmp::new("rofolder");
+        std::fs::write(d.file(), "auto_copy = true\n").unwrap();
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = set_at(&d.file(), |c| c.auto_copy = false);
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // root can write into a 0500 folder: then there is no error to check
+        if let Err(e) = r {
+            assert_eq!(e, "Could not save config.toml: permission denied.");
+        }
     }
 
     #[test]

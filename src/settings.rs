@@ -27,7 +27,7 @@ pub struct SettingsState {
     /// The values the controls show: read fresh from the file when the card opens, then the last good write.
     cfg: Config,
     /// Set when the file cannot be used: nothing is editable.
-    banner: Option<&'static str>,
+    banner: Option<config::Why>,
     /// The last failed write and the section it belongs to.
     err: Option<(Section, String)>,
 }
@@ -162,9 +162,10 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
             ui.add_space(8.0);
             ui.separator();
             if let Some(path) = config::config_path() {
+                let home = config::abs(std::env::var_os("HOME"));
                 ui.add(
                     egui::Label::new(
-                        RichText::new(path.display().to_string())
+                        RichText::new(shown_path(&path, home.as_deref()))
                             .size(12.0)
                             .color(p.text_dim),
                     )
@@ -176,7 +177,15 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
     out.or_else(|| r.should_close().then_some(Out::Close))
 }
 
-fn banner(ui: &mut Ui, p: &Palette, why: &str) {
+/// The file's path for the footer: `~/...` under the home folder on Linux, the full path elsewhere.
+fn shown_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if cfg!(target_os = "linux") => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
+}
+
+fn banner(ui: &mut Ui, p: &Palette, why: config::Why) {
     ui.add_space(8.0);
     egui::Frame::new()
         .fill(p.btn)
@@ -185,12 +194,8 @@ fn banner(ui: &mut Ui, p: &Palette, why: &str) {
         .inner_margin(10)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(why);
-            caption(
-                ui,
-                p,
-                "SnipFast uses safe defaults. Edit the file by hand or delete it.",
-            );
+            ui.label(why.title());
+            caption(ui, p, why.note());
         });
 }
 
@@ -208,7 +213,7 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
                 } else {
                     "Theme"
                 };
-                ui::text_dropdown(ui, "theme", theme_label(cur.theme), tip, |ui| {
+                ui::text_dropdown(ui, "theme", "Theme", theme_label(cur.theme), tip, |ui| {
                     for (t, name) in THEMES {
                         if ui::menu_item(ui, None, name, cur.theme == t).clicked() {
                             out = apply(st, Section::Appearance, |c| c.theme = t);
@@ -225,7 +230,7 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
             out = apply(st, Section::Snipping, |c| c.auto_copy = v);
         }
         #[cfg(target_os = "linux")]
-        if let Some(o) = start_mode_row(st, ui, &cur) {
+        if let Some(o) = start_mode_row(st, ui, p, &cur) {
             out = Some(o);
         }
         inline_error(ui, st, Section::Snipping);
@@ -269,15 +274,18 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
     out
 }
 
-/// Linux: the mode of snips the hotkey or the tray starts (the daemon reads it for each trigger).
+/// Linux: the mode of snips the hotkey or the tray starts (the daemon reads it for each trigger). When the file says
+/// Window but Window is not offered (history off on Wayland), the daemon opens Rectangle, and so does this row say.
 #[cfg(target_os = "linux")]
-fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<Out> {
+fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config) -> Option<Out> {
     use crate::Mode;
     use crate::home::{WAYLAND_WINDOW_NOTE, mode_label};
     let mut out = None;
+    let shown = crate::daemon::trigger_mode(Some(cur.clone()), crate::platform::wayland());
     row(ui, "Hotkey and tray start", |ui| {
         let tip = "Mode of snips started by the hotkey or the tray";
-        ui::text_dropdown(ui, "start_mode", mode_label(cur.default_mode), tip, |ui| {
+        let label = "Hotkey and tray start";
+        ui::text_dropdown(ui, "start_mode", label, mode_label(shown), tip, |ui| {
             for m in [
                 Mode::Rect,
                 Mode::Window,
@@ -288,7 +296,7 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<O
                 if m == Mode::Window && !crate::window_allowed(cur) {
                     continue;
                 }
-                let mut r = ui::menu_item(ui, None, mode_label(m), cur.default_mode == m);
+                let mut r = ui::menu_item(ui, None, mode_label(m), shown == m);
                 if m == Mode::Window && crate::platform::wayland() {
                     r = r.on_hover_text(WAYLAND_WINDOW_NOTE);
                 }
@@ -298,6 +306,13 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<O
             }
         });
     });
+    if shown != cur.default_mode {
+        caption(
+            ui,
+            p,
+            "Window is off while clipboard history is off; the hotkey opens Rectangle.",
+        );
+    }
     out
 }
 
@@ -310,6 +325,7 @@ fn linger_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<Out> 
         ui::text_dropdown(
             ui,
             "linger",
+            "Stop serving the clipboard after",
             &now,
             "How long SnipFast keeps the clipboard after a snip",
             |ui| {
@@ -328,6 +344,21 @@ fn linger_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<Out> 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_path_is_short_under_home() {
+        use std::path::Path;
+        let p = Path::new("/home/user/.config/snipfast/config.toml");
+        assert_eq!(
+            shown_path(p, Some(Path::new("/home/user"))),
+            "~/.config/snipfast/config.toml"
+        );
+        assert_eq!(
+            shown_path(p, Some(Path::new("/home/other"))),
+            p.display().to_string()
+        );
+        assert_eq!(shown_path(p, None), p.display().to_string());
+    }
 
     #[test]
     fn linger_labels() {

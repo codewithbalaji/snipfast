@@ -524,7 +524,7 @@ fn quiet_default_mode() -> Mode {
 
 /// Window needs `window_ok`; a Settings change (history off) or a hand edit can leave `default_mode = "window"`
 /// behind, and the hotkey must still open something (the capture refuses Window itself).
-fn trigger_mode(cfg: Option<config::Config>, wayland: bool) -> Mode {
+pub(crate) fn trigger_mode(cfg: Option<config::Config>, wayland: bool) -> Mode {
     match cfg {
         Some(c)
             if c.default_mode != Mode::Window || crate::window_ok(c.clipboard_history, wayland) =>
@@ -582,6 +582,7 @@ fn run_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn window_falls_back_to_rect_when_not_allowed() {
@@ -606,7 +607,6 @@ mod tests {
         assert_eq!(trigger_mode(Some(cfg(Mode::Full, false)), true), Mode::Full);
         assert_eq!(trigger_mode(None, true), Mode::Rect);
     }
-    use std::os::unix::fs::symlink;
 
     /// A fresh temp folder, removed again on drop.
     struct Tmp(PathBuf);

@@ -279,7 +279,7 @@ fn page4(g: &mut Gallery, ui: &mut Ui) {
                 ui.set_min_height(ui::CTRL_H);
                 ui.label("Theme");
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui::text_dropdown(ui, "theme", names[g.pick], "Theme", |ui| {
+                    let r = ui::text_dropdown(ui, "theme", "Theme", names[g.pick], "Theme", |ui| {
                         for (i, n) in names.iter().enumerate() {
                             if ui::menu_item(ui, None, n, g.pick == i).clicked() {
                                 g.pick = i;
@@ -302,7 +302,14 @@ fn page4(g: &mut Gallery, ui: &mut Ui) {
                     ui.set_min_height(ui::CTRL_H);
                     ui.label(egui::RichText::new("Disabled dropdown").color(p.text_disabled));
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui::text_dropdown(ui, "off", "No limit", "Set by SNIPFAST_THEME", |_| {});
+                        ui::text_dropdown(
+                            ui,
+                            "off",
+                            "Disabled dropdown",
+                            "No limit",
+                            "Set by SNIPFAST_THEME",
+                            |_| {},
+                        );
                     });
                 });
             });

@@ -69,11 +69,18 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// `save_atomic` with the mode of a new file (Unix; Windows ignores it). An existing file still keeps its own bits.
 pub fn save_atomic_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<(), String> {
+    save_atomic_io(path, bytes, new_mode)
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))
+}
+
+/// `save_atomic_mode` with the raw io error, for callers that show their own short words (the Settings card).
+/// The temp file is removed only when this call created it.
+pub fn save_atomic_io(path: &Path, bytes: &[u8], new_mode: u32) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = new_mode;
     let name = path
         .file_name()
-        .ok_or_else(|| format!("{} has no file name", path.display()))?;
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "has no file name"))?;
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -86,13 +93,13 @@ pub fn save_atomic_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<(), 
 
     #[cfg(unix)]
     let keep = existing_mode(path);
-    let write = || -> std::io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        // Never wider than the final file; the kernel applies the umask.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, keep.unwrap_or(new_mode));
-        let mut f = opts.open(&tmp)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    // Never wider than the final file; the kernel applies the umask.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, keep.unwrap_or(new_mode));
+    let mut f = opts.open(&tmp)?; // failed (for example the name exists): not ours, nothing to remove
+    let rest = (|| -> std::io::Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         #[cfg(unix)]
@@ -101,11 +108,11 @@ pub fn save_atomic_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<(), 
             f.set_permissions(fs::Permissions::from_mode(m))?; // undo the umask (fchmod: on the handle, not the path)
         }
         fs::rename(&tmp, path)
-    };
-    write().map_err(|e| {
+    })();
+    if rest.is_err() {
         let _ = fs::remove_file(&tmp);
-        format!("Could not save {}: {e}", path.display())
-    })
+    }
+    rest
 }
 
 /// Permission bits (no setuid/sticky) of an existing regular file; None for a missing file, symlink or other type.

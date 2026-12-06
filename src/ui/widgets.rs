@@ -372,10 +372,12 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 }
 
 /// A bordered 176 pt button showing `current` and a chevron; it opens a menu (`menu` fills it with `menu_item`s, the
-/// popup closes on a click). Esc with it open closes only the popup (egui's Modal leaves Esc to an open popup).
+/// popup closes on a click). `label` is what a screen reader says (the row's label) and `current` its value; the
+/// tooltip is for the mouse only. Esc with it open closes only the popup (egui's Modal leaves Esc to an open popup).
 pub fn text_dropdown(
     ui: &mut Ui,
     id_salt: impl Hash + std::fmt::Debug,
+    label: &str,
     current: &str,
     tooltip: &str,
     menu: impl FnOnce(&mut Ui),
@@ -384,7 +386,11 @@ pub fn text_dropdown(
     let enabled = ui.is_enabled();
     let (rect, _) = ui.allocate_exact_size(vec2(MENU_W, CTRL_H), Sense::hover());
     let r = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click());
-    describe(&r, Role::ComboBox, enabled, tooltip, None);
+    r.widget_info(|| {
+        let mut i = WidgetInfo::labeled(Role::ComboBox, enabled, label);
+        i.current_text_value = Some(current.to_string());
+        i
+    });
     ui.painter().rect_filled(rect, RADIUS, p.btn);
     ui.painter().rect_stroke(
         rect,
