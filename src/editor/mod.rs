@@ -1,14 +1,16 @@
 //! The editor: annotate the snip (pen, highlighter, eraser, shapes, crop), then Copy, Save or close with a discard prompt.
 mod ops;
 mod render;
+use crate::Mode;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
 use crate::home;
-use crate::Mode;
 use crate::overlay::to_image_px;
 use crate::shot::{MonRect, PxRect};
-use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC};
+use eframe::egui::{
+    self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC,
+};
 use image::RgbaImage;
 use ops::{Doc, HL_ALPHA, Op, ShapeKind};
 use std::path::{Path, PathBuf};
@@ -100,9 +102,17 @@ fn close_action(st: &EditorState, handing_off: bool) -> CloseAction {
 
 /// P3b one-shot: the window is not fullscreen, is neither at the target size nor still at the overlay size (the
 /// window manager has not acted yet, X11 reports the desired state at once), so something else resized it.
-fn should_resend(resent: bool, target: Option<Vec2>, fullscreen: Option<bool>, size: Vec2, overlay: Option<Vec2>) -> bool {
+fn should_resend(
+    resent: bool,
+    target: Option<Vec2>,
+    fullscreen: Option<bool>,
+    size: Vec2,
+    overlay: Option<Vec2>,
+) -> bool {
     let differs = |a: Vec2| (size.x - a.x).abs() > 20.0 || (size.y - a.y).abs() > 20.0;
-    let (false, Some(t), Some(false)) = (resent, target, fullscreen) else { return false };
+    let (false, Some(t), Some(false)) = (resent, target, fullscreen) else {
+        return false;
+    };
     differs(t) && overlay.is_none_or(differs)
 }
 
@@ -115,7 +125,13 @@ fn idle_copy_due(auto: bool, owns: bool, tried: Option<u64>, rev: u64, idle: Dur
 /// Copy owed at close or New: None = nothing to do, Some(history flag) = copy now with that flag.
 /// Like the idle copy it only runs while we own the clipboard. A rev not yet copied is copied with the user's
 /// history setting; an idle copy of the current rev (history excluded) is copied once more when history is wanted.
-fn flush_copy(auto: bool, hist: bool, rev: u64, copied: Option<(u64, bool)>, owns: bool) -> Option<bool> {
+fn flush_copy(
+    auto: bool,
+    hist: bool,
+    rev: u64,
+    copied: Option<(u64, bool)>,
+    owns: bool,
+) -> Option<bool> {
     if !auto || !owns {
         return None;
     }
@@ -134,9 +150,18 @@ impl EditorState {
             tool: Tool::Pen,
             prev_tool: Tool::Pen,
             crop_draft: None,
-            pen: Brush { rgb: [255, 0, 0], width: 4.0 },
-            hl: Brush { rgb: [255, 235, 0], width: 18.0 },
-            shape: Brush { rgb: [255, 0, 0], width: 4.0 },
+            pen: Brush {
+                rgb: [255, 0, 0],
+                width: 4.0,
+            },
+            hl: Brush {
+                rgb: [255, 235, 0],
+                width: 18.0,
+            },
+            shape: Brush {
+                rgb: [255, 0, 0],
+                width: 4.0,
+            },
             shape_kind: ShapeKind::Rect,
             draft: None,
             rendered: img.clone(),
@@ -206,7 +231,13 @@ impl EditorState {
     /// Close and New: the final state goes to the clipboard before the discard prompt is considered.
     fn flush(&mut self, ctx: &egui::Context, clip: &mut Clip, cfg: &Config) {
         let owns = clip.owns();
-        if let Some(history) = flush_copy(cfg.auto_copy, cfg.clipboard_history, self.doc.rev, self.copied, owns) {
+        if let Some(history) = flush_copy(
+            cfg.auto_copy,
+            cfg.clipboard_history,
+            self.doc.rev,
+            self.copied,
+            owns,
+        ) {
             let img = self.flat(ctx);
             self.start_copy(clip, &img, history);
         }
@@ -220,10 +251,12 @@ impl EditorState {
 
     /// Size of the picture shown (the crop, else the whole base), in px.
     pub fn img_px(&self) -> [u32; 2] {
-        self.doc.crop().map_or_else(|| [self.doc.base.width(), self.doc.base.height()], |c| [c.w, c.h])
+        self.doc.crop().map_or_else(
+            || [self.doc.base.width(), self.doc.base.height()],
+            |c| [c.w, c.h],
+        )
     }
 }
-
 
 /// Window size in points: the image at 1 physical px = 1 px plus room for the bar, within 80% of the monitor.
 pub fn editor_size(img_px: [u32; 2], ppp: f32, mon_pt: Option<Vec2>) -> Vec2 {
@@ -256,45 +289,89 @@ fn to_screen(px: [f32; 2], shown: Rect, area: PxRect) -> Pos2 {
 }
 
 /// Drag input on the picture: pen and highlighter strokes, shapes, eraser. Ops are in base px.
-fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, shown: Rect, area: PxRect) {
-    let mon = MonRect { x: area.x, y: area.y, w: area.w, h: area.h };
+fn canvas_input(
+    st: &mut EditorState,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    shown: Rect,
+    area: PxRect,
+) {
+    let mon = MonRect {
+        x: area.x,
+        y: area.y,
+        w: area.w,
+        h: area.h,
+    };
     // Clamped to the visible part, so ink and the eraser never reach the hidden rest of the base.
     let to_px = |p: Pos2| {
         let q = to_image_px(p, shown, &mon);
-        [q[0].clamp(area.x as f32, (area.x + area.w) as f32), q[1].clamp(area.y as f32, (area.y + area.h) as f32)]
+        [
+            q[0].clamp(area.x as f32, (area.x + area.w) as f32),
+            q[1].clamp(area.y as f32, (area.y + area.h) as f32),
+        ]
     };
     // A drag-only widget starts dragging on press (no 6 pt threshold), so a plain click draws a dot, like Windows.
     // The stroke starts where the press was.
-    let origin = || ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).map(to_px);
+    let origin = || {
+        ui.input(|i| i.pointer.press_origin())
+            .or(resp.interact_pointer_pos())
+            .map(to_px)
+    };
     let pos = resp.interact_pointer_pos().map(to_px);
     let rgba = |b: &Brush, a: u8| [b.rgb[0], b.rgb[1], b.rgb[2], a];
     match st.tool {
         Tool::Pen | Tool::Highlighter => {
-            let (brush, alpha) = if st.tool == Tool::Pen { (&st.pen, 255) } else { (&st.hl, HL_ALPHA) };
-            if resp.drag_started() && let Some(o) = origin() {
-                st.draft = Some(Op::Stroke { pts: vec![o], color: rgba(brush, alpha), width: brush.width });
+            let (brush, alpha) = if st.tool == Tool::Pen {
+                (&st.pen, 255)
+            } else {
+                (&st.hl, HL_ALPHA)
+            };
+            if resp.drag_started()
+                && let Some(o) = origin()
+            {
+                st.draft = Some(Op::Stroke {
+                    pts: vec![o],
+                    color: rgba(brush, alpha),
+                    width: brush.width,
+                });
             }
-            if resp.dragged() && let (Some(Op::Stroke { pts, .. }), Some(p)) = (&mut st.draft, pos) {
+            if resp.dragged()
+                && let (Some(Op::Stroke { pts, .. }), Some(p)) = (&mut st.draft, pos)
+            {
                 ops::push_point(pts, p);
             }
         }
         Tool::Shapes => {
-            if resp.drag_started() && let Some(o) = origin() {
+            if resp.drag_started()
+                && let Some(o) = origin()
+            {
                 let b = &st.shape;
-                st.draft = Some(Op::Shape { kind: st.shape_kind, a: o, b: o, color: rgba(b, 255), width: b.width });
+                st.draft = Some(Op::Shape {
+                    kind: st.shape_kind,
+                    a: o,
+                    b: o,
+                    color: rgba(b, 255),
+                    width: b.width,
+                });
             }
-            if resp.dragged() && let (Some(Op::Shape { b, .. }), Some(p)) = (&mut st.draft, pos) {
+            if resp.dragged()
+                && let (Some(Op::Shape { b, .. }), Some(p)) = (&mut st.draft, pos)
+            {
                 *b = p;
             }
         }
         Tool::Crop => {
             // `area` is the whole image here. Every frame of the drag is anchor (press) to pointer.
-            if (resp.drag_started() || resp.dragged()) && let (Some(a), Some(b)) = (origin(), pos) {
+            if (resp.drag_started() || resp.dragged())
+                && let (Some(a), Some(b)) = (origin(), pos)
+            {
                 st.crop_draft = crate::shot::rect_from_drag(a, b, &mon).or(st.crop_draft);
             }
         }
         Tool::Eraser => {
-            if (resp.drag_started() || resp.dragged()) && let Some(p) = pos {
+            if (resp.drag_started() || resp.dragged())
+                && let Some(p) = pos
+            {
                 let tol = 6.0 * area.w as f32 / shown.width(); // 6 pt in image px
                 if let Some(i) = st.doc.hit_test(p, tol) {
                     st.doc.push(Op::Erase(i));
@@ -302,7 +379,9 @@ fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, show
             }
         }
     }
-    if resp.drag_stopped() && let Some(op) = st.draft.take() {
+    if resp.drag_stopped()
+        && let Some(op) = st.draft.take()
+    {
         let keep = match &op {
             Op::Shape { a, b, .. } => (a[0] - b[0]).hypot(a[1] - b[1]) >= 2.0,
             _ => true,
@@ -315,7 +394,15 @@ fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, show
 
 /// The in-progress draft, drawn with the egui painter from the same outlines hit-testing uses.
 fn paint_draft(painter: &egui::Painter, draft: &Op, shown: Rect, area: PxRect) {
-    let (Op::Stroke { color: c, width, .. } | Op::Shape { color: c, width, .. }) = draft else { return };
+    let (Op::Stroke {
+        color: c, width, ..
+    }
+    | Op::Shape {
+        color: c, width, ..
+    }) = draft
+    else {
+        return;
+    };
     let col = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
     let w = width * shown.width() / area.w as f32;
     for line in ops::outline(draft) {
@@ -342,19 +429,33 @@ fn paint_crop(painter: &egui::Painter, r: PxRect, shown: Rect, area: PxRect) {
     for part in [
         Rect::from_min_max(shown.min, egui::pos2(shown.max.x, sel.min.y)),
         Rect::from_min_max(egui::pos2(shown.min.x, sel.max.y), shown.max),
-        Rect::from_min_max(egui::pos2(shown.min.x, sel.min.y), egui::pos2(sel.min.x, sel.max.y)),
-        Rect::from_min_max(egui::pos2(sel.max.x, sel.min.y), egui::pos2(shown.max.x, sel.max.y)),
+        Rect::from_min_max(
+            egui::pos2(shown.min.x, sel.min.y),
+            egui::pos2(sel.min.x, sel.max.y),
+        ),
+        Rect::from_min_max(
+            egui::pos2(sel.max.x, sel.min.y),
+            egui::pos2(shown.max.x, sel.max.y),
+        ),
     ] {
         painter.rect_filled(part, 0.0, dim);
     }
-    painter.rect_stroke(sel, 0.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        sel,
+        0.0,
+        egui::Stroke::new(1.5, egui::Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Pure save step: pick the format from the extension, refuse to overwrite a file we only named by appending ".png" (S8).
 fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
     let (fmt, path, appended) = export::format_for(chosen);
     if appended && path.symlink_metadata().is_ok() {
-        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         return Err(format!("{name} already exists. Choose another name."));
     }
     export::save_atomic(&path, &export::encode(img, fmt)?)?;
@@ -362,7 +463,13 @@ fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
 }
 
 /// `handing_off`: New was pressed and the window is about to close. Shortcuts and Copy are ignored then.
-pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config, handing_off: bool) -> EditorAction {
+pub fn ui(
+    st: &mut EditorState,
+    ui: &mut egui::Ui,
+    clip: &mut Clip,
+    cfg: &Config,
+    handing_off: bool,
+) -> EditorAction {
     let ctx = ui.ctx().clone();
     let mut action = EditorAction::None;
     if let Some(e) = clip.take_error() {
@@ -370,7 +477,13 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         st.status = e;
     }
     let owns = clip.owns();
-    if idle_copy_due(cfg.auto_copy, owns, st.copy_tried_rev, st.doc.rev, st.doc.changed.elapsed()) {
+    if idle_copy_due(
+        cfg.auto_copy,
+        owns,
+        st.copy_tried_rev,
+        st.doc.rev,
+        st.doc.changed.elapsed(),
+    ) {
         let img = st.flat(&ctx);
         st.start_copy(clip, &img, false); // idle copies never ask to be kept in clipboard history
     } else if cfg.auto_copy && owns && st.copy_tried_rev != Some(st.doc.rev) {
@@ -380,7 +493,9 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         // `--mode full` starts here without a morph. A new window may not know its monitor on frame 1:
         // wait for it (up to 1 s), then fit with the 900x600 ceiling.
         let started = *st.started.get_or_insert_with(Instant::now);
-        if ctx.input(|i| i.viewport().monitor_size.is_some()) || started.elapsed() > Duration::from_secs(1) {
+        if ctx.input(|i| i.viewport().monitor_size.is_some())
+            || started.elapsed() > Duration::from_secs(1)
+        {
             fit_window(&ctx, st);
         } else {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -396,7 +511,12 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
 
     let keys = !handing_off && !ctx.egui_wants_keyboard_input();
     let (copy_ev, save_key) = if keys {
-        ui.input_mut(|i| (i.events.iter().any(|e| matches!(e, Event::Copy)), i.consume_key(Modifiers::COMMAND, Key::S)))
+        ui.input_mut(|i| {
+            (
+                i.events.iter().any(|e| matches!(e, Event::Copy)),
+                i.consume_key(Modifiers::COMMAND, Key::S),
+            )
+        })
     } else {
         (false, false)
     };
@@ -407,7 +527,12 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         new = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
     }
     if keys && st.tool == Tool::Crop {
-        (apply, cancel) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
+        (apply, cancel) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
     }
     if keys && st.draft.is_none() && st.tool != Tool::Crop {
         // Shift variant first: consume_key ignores extra Shift, so Ctrl+Z would also match Ctrl+Shift+Z.
@@ -422,10 +547,17 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
     }
     egui::Panel::top("editor_bar").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(can_new, |ui| new |= home::new_controls(ui, &mut st.mode, &mut st.delay));
+            ui.add_enabled_ui(can_new, |ui| {
+                new |= home::new_controls(ui, &mut st.mode, &mut st.delay)
+            });
             ui.separator();
             let before = st.tool;
-            for (t, label) in [(Tool::Pen, "Pen"), (Tool::Highlighter, "Highlighter"), (Tool::Eraser, "Eraser"), (Tool::Shapes, "Shapes")] {
+            for (t, label) in [
+                (Tool::Pen, "Pen"),
+                (Tool::Highlighter, "Highlighter"),
+                (Tool::Eraser, "Eraser"),
+                (Tool::Shapes, "Shapes"),
+            ] {
                 ui.selectable_value(&mut st.tool, t, label);
             }
             if st.tool != before {
@@ -443,11 +575,18 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
                 ui.add(egui::Slider::new(&mut b.width, 1.0..=40.0).suffix(" px"));
             }
             if st.tool == Tool::Shapes {
-                egui::ComboBox::from_id_salt("shape_kind").selected_text(format!("{:?}", st.shape_kind)).show_ui(ui, |ui| {
-                    for k in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Line, ShapeKind::Arrow] {
-                        ui.selectable_value(&mut st.shape_kind, k, format!("{k:?}"));
-                    }
-                });
+                egui::ComboBox::from_id_salt("shape_kind")
+                    .selected_text(format!("{:?}", st.shape_kind))
+                    .show_ui(ui, |ui| {
+                        for k in [
+                            ShapeKind::Rect,
+                            ShapeKind::Ellipse,
+                            ShapeKind::Line,
+                            ShapeKind::Arrow,
+                        ] {
+                            ui.selectable_value(&mut st.shape_kind, k, format!("{k:?}"));
+                        }
+                    });
             }
             ui.separator();
             if st.tool == Tool::Crop {
@@ -458,8 +597,12 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
                 st.crop_draft = st.doc.crop();
             }
             let editing = st.tool != Tool::Crop; // undo and redo are off in crop mode
-            undo |= ui.add_enabled(editing && st.doc.can_undo(), egui::Button::new("Undo")).clicked();
-            redo |= ui.add_enabled(editing && st.doc.can_redo(), egui::Button::new("Redo")).clicked();
+            undo |= ui
+                .add_enabled(editing && st.doc.can_undo(), egui::Button::new("Undo"))
+                .clicked();
+            redo |= ui
+                .add_enabled(editing && st.doc.can_redo(), egui::Button::new("Redo"))
+                .clicked();
             ui.separator();
             save |= ui.button("Save").clicked();
             if ui.button("Copy").clicked() || copy_ev {
@@ -494,22 +637,37 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         let Some(tex) = st.tex.clone() else { return };
         let ppp = ctx.pixels_per_point();
         let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
-        let full = PxRect { x: 0, y: 0, w: st.doc.base.width(), h: st.doc.base.height() };
+        let full = PxRect {
+            x: 0,
+            y: 0,
+            w: st.doc.base.width(),
+            h: st.doc.base.height(),
+        };
         // Crop mode shows the whole image so the rectangle can be redrawn; otherwise only the active crop.
-        let area = if st.tool == Tool::Crop { full } else { st.doc.crop().unwrap_or(full) };
+        let area = if st.tool == Tool::Crop {
+            full
+        } else {
+            st.doc.crop().unwrap_or(full)
+        };
         let (cx, cy, cw, ch) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
-        let uv = Rect::from_min_max(egui::pos2(cx / bw, cy / bh), egui::pos2((cx + cw) / bw, (cy + ch) / bh));
+        let uv = Rect::from_min_max(
+            egui::pos2(cx / bw, cy / bh),
+            egui::pos2((cx + cw) / bw, (cy + ch) / bh),
+        );
         let avail = ui.available_rect_before_wrap();
         let nat = Vec2::new(cw, ch) / ppp;
         let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
         let shown = Rect::from_center_size(avail.center(), nat * scale);
-        ui.painter().image(tex.id(), shown, uv, egui::Color32::WHITE);
+        ui.painter()
+            .image(tex.id(), shown, uv, egui::Color32::WHITE);
         let resp = ui.interact(shown, Id::unique("snip_canvas"), Sense::drag());
         canvas_input(st, ui, &resp, shown, area);
         if let Some(d) = &st.draft {
             paint_draft(&ui.painter_at(shown), d, shown, area);
         }
-        if st.tool == Tool::Crop && let Some(r) = st.crop_draft {
+        if st.tool == Tool::Crop
+            && let Some(r) = st.crop_draft
+        {
             paint_crop(&ui.painter_at(shown), r, shown, area);
         }
     });
@@ -588,7 +746,10 @@ mod tests {
     use image::Rgba;
 
     fn cfg(auto_copy: bool) -> Config {
-        Config { auto_copy, ..Config::default() }
+        Config {
+            auto_copy,
+            ..Config::default()
+        }
     }
 
     fn tmp(tag: &str) -> PathBuf {
@@ -603,11 +764,17 @@ mod tests {
         // 500x375 px at 1.25 = 400x300 pt + bar room.
         assert_eq!(editor_size([500, 375], 1.25, mon), Vec2::new(480.0, 372.0));
         // Big image: 80% of the monitor.
-        assert_eq!(editor_size([1920, 1080], 1.25, mon), Vec2::new(1536.0 * 0.8, 864.0 * 0.8));
+        assert_eq!(
+            editor_size([1920, 1080], 1.25, mon),
+            Vec2::new(1536.0 * 0.8, 864.0 * 0.8)
+        );
         // Tiny image: minimum.
         assert_eq!(editor_size([10, 10], 1.0, mon), Vec2::new(480.0, 320.0));
         // Unknown monitor: fixed ceiling.
-        assert_eq!(editor_size([4000, 4000], 1.0, None), Vec2::new(900.0, 600.0));
+        assert_eq!(
+            editor_size([4000, 4000], 1.0, None),
+            Vec2::new(900.0, 600.0)
+        );
     }
 
     fn state() -> EditorState {
@@ -615,7 +782,12 @@ mod tests {
         EditorState::new(img, &cfg(false), &mut Clip::default(), Mode::Rect, 0) // auto_copy off: never touches the clipboard
     }
     fn edit(st: &mut EditorState) {
-        st.doc.push(ops::Op::Crop(crate::shot::PxRect { x: 0, y: 0, w: 4, h: 4 }));
+        st.doc.push(ops::Op::Crop(crate::shot::PxRect {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 4,
+        }));
     }
 
     #[test]
@@ -665,22 +837,46 @@ mod tests {
     #[test]
     fn close_action_allows_while_handing_off() {
         let mut st = state();
-        assert_eq!(close_action(&st, true), CloseAction::Allow, "prompt due, still allowed");
+        assert_eq!(
+            close_action(&st, true),
+            CloseAction::Allow,
+            "prompt due, still allowed"
+        );
         st.save_rx = Some(mpsc::channel().1);
-        assert_eq!(close_action(&st, true), CloseAction::Allow, "handoff beats a pending save");
+        assert_eq!(
+            close_action(&st, true),
+            CloseAction::Allow,
+            "handoff beats a pending save"
+        );
         assert_eq!(close_action(&st, false), CloseAction::Block);
     }
 
     #[test]
     fn idle_copy_due_rules() {
-        let (s0, s1, s2) = (Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2));
+        let (s0, s1, s2) = (
+            Duration::ZERO,
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+        );
         assert!(idle_copy_due(true, true, None, 1, s1));
         assert!(idle_copy_due(true, true, Some(0), 1, s2));
         assert!(!idle_copy_due(false, true, None, 1, s2), "auto_copy off");
-        assert!(!idle_copy_due(true, false, None, 1, s2), "clipboard no longer ours");
-        assert!(!idle_copy_due(true, true, Some(1), 1, s2), "already tried (or failed): no retry loop");
+        assert!(
+            !idle_copy_due(true, false, None, 1, s2),
+            "clipboard no longer ours"
+        );
+        assert!(
+            !idle_copy_due(true, true, Some(1), 1, s2),
+            "already tried (or failed): no retry loop"
+        );
         assert!(!idle_copy_due(true, true, None, 1, s0), "still editing");
-        assert!(!idle_copy_due(true, true, None, 1, Duration::from_millis(999)));
+        assert!(!idle_copy_due(
+            true,
+            true,
+            None,
+            1,
+            Duration::from_millis(999)
+        ));
     }
 
     #[test]
@@ -691,11 +887,25 @@ mod tests {
         assert_eq!(flush_copy(true, true, 3, Some((2, true)), false), None);
         // Current rev not copied yet: copy with the user's history setting.
         assert_eq!(flush_copy(true, true, 3, Some((2, true)), true), Some(true));
-        assert_eq!(flush_copy(true, false, 3, Some((2, false)), true), Some(false));
-        assert_eq!(flush_copy(true, false, 3, None, true), Some(false), "failed copy: try again at close");
+        assert_eq!(
+            flush_copy(true, false, 3, Some((2, false)), true),
+            Some(false)
+        );
+        assert_eq!(
+            flush_copy(true, false, 3, None, true),
+            Some(false),
+            "failed copy: try again at close"
+        );
         // Idle copy of this rev (history excluded) + history wanted: one more copy with history.
-        assert_eq!(flush_copy(true, true, 3, Some((3, false)), true), Some(true));
-        assert_eq!(flush_copy(true, false, 3, Some((3, false)), true), None, "history not wanted");
+        assert_eq!(
+            flush_copy(true, true, 3, Some((3, false)), true),
+            Some(true)
+        );
+        assert_eq!(
+            flush_copy(true, false, 3, Some((3, false)), true),
+            None,
+            "history not wanted"
+        );
         // Already copied with history.
         assert_eq!(flush_copy(true, true, 3, Some((3, true)), true), None);
     }
@@ -704,8 +914,13 @@ mod tests {
     fn rev1_a_flushed_stroke_closes_without_a_prompt() {
         let mut st = state();
         edit(&mut st);
-        assert_eq!(close_action(&st, false), CloseAction::Prompt, "before the flush");
-        let hist = flush_copy(true, true, st.doc.rev, st.copied, true).expect("the new rev is owed a copy");
+        assert_eq!(
+            close_action(&st, false),
+            CloseAction::Prompt,
+            "before the flush"
+        );
+        let hist = flush_copy(true, true, st.doc.rev, st.copied, true)
+            .expect("the new rev is owed a copy");
         st.copied = Some((st.doc.rev, hist)); // what start_copy records (no real clipboard in tests)
         assert_eq!(close_action(&st, false), CloseAction::Allow);
     }
@@ -713,9 +928,15 @@ mod tests {
     /// One headless frame of `ui` (auto_copy off: the clipboard is never touched). Never inject `Event::Copy` here.
     fn frame(st: &mut EditorState, events: Vec<Event>, close: bool, handing_off: bool) {
         let ctx = egui::Context::default();
-        let mut raw = egui::RawInput { events, ..Default::default() };
+        let mut raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
         if close {
-            let info = egui::ViewportInfo { events: vec![egui::ViewportEvent::Close], ..Default::default() };
+            let info = egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            };
             raw.viewports.insert(egui::ViewportId::ROOT, info);
         }
         let (mut clip, cfg) = (Clip::default(), cfg(false));
@@ -725,7 +946,13 @@ mod tests {
         out.drop_without_applying_deltas();
     }
     fn ctrl_z() -> Vec<Event> {
-        vec![Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]
+        vec![Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]
     }
 
     #[test]
@@ -744,7 +971,10 @@ mod tests {
         let mut st = state();
         (st.confirm_close, st.new_after_discard) = (true, true); // the prompt from + New
         frame(&mut st, vec![], true, false);
-        assert!(st.confirm_close && !st.new_after_discard, "Discard now closes the window, it does not start a snip");
+        assert!(
+            st.confirm_close && !st.new_after_discard,
+            "Discard now closes the window, it does not start a snip"
+        );
     }
 
     #[test]
@@ -754,10 +984,18 @@ mod tests {
         st.fresh(&ctx);
         assert!(st.tex.is_some());
         assert_eq!(st.rendered_rev, Some(0));
-        st.doc.push(ops::Op::Stroke { pts: vec![[3.0, 3.0]], color: [255, 0, 0, 255], width: 4.0 });
+        st.doc.push(ops::Op::Stroke {
+            pts: vec![[3.0, 3.0]],
+            color: [255, 0, 0, 255],
+            width: 4.0,
+        });
         assert_ne!(st.rendered_rev, Some(st.doc.rev));
         let flat = st.flat(&ctx);
-        assert_eq!(st.rendered_rev, Some(st.doc.rev), "flat never returns a stale image");
+        assert_eq!(
+            st.rendered_rev,
+            Some(st.doc.rev),
+            "flat never returns a stale image"
+        );
         assert_eq!(flat.get_pixel(3, 3).0, [255, 0, 0, 255]);
         assert_eq!(st.img_px(), [8, 8]);
         edit(&mut st);
@@ -767,24 +1005,53 @@ mod tests {
 
     #[test]
     fn to_screen_inverts_to_image_px_with_a_crop_offset() {
-        let area = PxRect { x: 30, y: 20, w: 200, h: 100 };
-        let mon = MonRect { x: area.x, y: area.y, w: area.w, h: area.h };
+        let area = PxRect {
+            x: 30,
+            y: 20,
+            w: 200,
+            h: 100,
+        };
+        let mon = MonRect {
+            x: area.x,
+            y: area.y,
+            w: area.w,
+            h: area.h,
+        };
         let shown = Rect::from_min_size(egui::pos2(50.0, 40.0), Vec2::new(100.0, 50.0)); // half size
-        for p in [egui::pos2(50.0, 40.0), egui::pos2(75.5, 61.25), egui::pos2(150.0, 90.0)] {
+        for p in [
+            egui::pos2(50.0, 40.0),
+            egui::pos2(75.5, 61.25),
+            egui::pos2(150.0, 90.0),
+        ] {
             let px = to_image_px(p, shown, &mon);
             let back = to_screen(px, shown, area);
             assert!((back - p).length() < 1e-3, "{p:?} -> {px:?} -> {back:?}");
         }
-        assert_eq!(to_image_px(egui::pos2(50.0, 40.0), shown, &mon), [30.0, 20.0]);
-        assert_eq!(to_screen([230.0, 120.0], shown, area), egui::pos2(150.0, 90.0));
+        assert_eq!(
+            to_image_px(egui::pos2(50.0, 40.0), shown, &mon),
+            [30.0, 20.0]
+        );
+        assert_eq!(
+            to_screen([230.0, 120.0], shown, area),
+            egui::pos2(150.0, 90.0)
+        );
     }
 
     #[test]
     fn crop_to_apply_ignores_no_op_applies() {
-        let r = |x| PxRect { x, y: 0, w: 5, h: 5 };
+        let r = |x| PxRect {
+            x,
+            y: 0,
+            w: 5,
+            h: 5,
+        };
         assert_eq!(crop_to_apply(None, None), None, "Apply without a drag");
         assert_eq!(crop_to_apply(None, Some(r(1))), None);
-        assert_eq!(crop_to_apply(Some(r(1)), Some(r(1))), None, "same as the active crop");
+        assert_eq!(
+            crop_to_apply(Some(r(1)), Some(r(1))),
+            None,
+            "same as the active crop"
+        );
         assert_eq!(crop_to_apply(Some(r(2)), Some(r(1))), Some(r(2)));
         assert_eq!(crop_to_apply(Some(r(2)), None), Some(r(2)));
     }
@@ -820,7 +1087,10 @@ mod tests {
         save_to(&img, &d.join("notes.png")).unwrap();
         assert_ne!(std::fs::read(d.join("notes.png")).unwrap(), b"keep");
         // No extension, nothing there yet: saved as PNG with the extension added.
-        assert_eq!(save_to(&img, &d.join("fresh")).unwrap(), d.join("fresh.png"));
+        assert_eq!(
+            save_to(&img, &d.join("fresh")).unwrap(),
+            d.join("fresh.png")
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -24,7 +24,9 @@ pub fn capture() -> Result<Shot, CaptureError> {
     if !should_delete(&meta, started) {
         // Symlink, FIFO, device or stale file: never read it, never delete it.
         eprintln!("snip: portal returned an unexpected file; not reading or deleting it");
-        return Err(CaptureError::Failed("The desktop portal returned an unexpected file.".into()));
+        return Err(CaptureError::Failed(
+            "The desktop portal returned an unexpected file.".into(),
+        ));
     }
     let bytes = read_capped(&path);
     // Delete before decoding, whatever the read result was: the file holds the user's screen.
@@ -37,8 +39,16 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .map_err(|e| CaptureError::Failed(format!("Cannot decode the portal screenshot: {e}")))?
         .to_rgba8();
     // Wayland gives one image without geometry until M3.
-    let full = MonRect { x: 0, y: 0, w: image.width(), h: image.height() };
-    Ok(Shot { image, monitors: vec![full] })
+    let full = MonRect {
+        x: 0,
+        y: 0,
+        w: image.width(),
+        h: image.height(),
+    };
+    Ok(Shot {
+        image,
+        monitors: vec![full],
+    })
 }
 
 /// Read at most 256 MiB, and only if the opened handle is a regular file (closes the check-then-open gap).
@@ -99,7 +109,9 @@ pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
 
 /// Delete only a regular file (not a symlink) modified no earlier than `started` - 2 s.
 fn should_delete(meta: &std::fs::Metadata, started: SystemTime) -> bool {
-    let fresh = started.checked_sub(Duration::from_secs(2)).unwrap_or(started);
+    let fresh = started
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or(started);
     meta.file_type().is_file() && meta.modified().is_ok_and(|m| m >= fresh)
 }
 
@@ -109,14 +121,22 @@ mod tests {
 
     #[test]
     fn map_error_cancel_denied_and_no_portal() {
-        assert!(matches!(map_error(Error::Response(ResponseError::Cancelled)), CaptureError::Cancelled));
-        assert!(matches!(map_error(Error::Portal(PortalError::Cancelled("x".into()))), CaptureError::Cancelled));
+        assert!(matches!(
+            map_error(Error::Response(ResponseError::Cancelled)),
+            CaptureError::Cancelled
+        ));
+        assert!(matches!(
+            map_error(Error::Portal(PortalError::Cancelled("x".into()))),
+            CaptureError::Cancelled
+        ));
         match map_error(Error::Response(ResponseError::Other)) {
             CaptureError::Failed(m) => assert!(m.contains("permission denied")),
             _ => panic!("Other must be a failure"),
         }
         let io = std::io::Error::from(std::io::ErrorKind::NotFound);
-        match map_error(Error::Zbus(zbus::Error::InputOutput(std::sync::Arc::new(io)))) {
+        match map_error(Error::Zbus(zbus::Error::InputOutput(std::sync::Arc::new(
+            io,
+        )))) {
             CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
             _ => panic!("a dead bus must be a failure"),
         }
@@ -137,19 +157,39 @@ mod tests {
 
     #[test]
     fn uri_plain_and_escaped() {
-        assert_eq!(file_uri_to_path("file:///tmp/a.png"), Some(PathBuf::from("/tmp/a.png")));
+        assert_eq!(
+            file_uri_to_path("file:///tmp/a.png"),
+            Some(PathBuf::from("/tmp/a.png"))
+        );
         assert_eq!(
             file_uri_to_path("file://localhost/tmp/a%20b.png"),
             Some(PathBuf::from("/tmp/a b.png"))
         );
         // UTF-8 folder name and a raw non-UTF-8 byte
-        assert_eq!(file_uri_to_path("file:///h/%E0%A4%9A/x"), Some(PathBuf::from("/h/\u{91a}/x")));
-        assert_eq!(file_uri_to_path("file:///h/%FF").unwrap().as_os_str().as_bytes(), b"/h/\xff");
+        assert_eq!(
+            file_uri_to_path("file:///h/%E0%A4%9A/x"),
+            Some(PathBuf::from("/h/\u{91a}/x"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:///h/%FF")
+                .unwrap()
+                .as_os_str()
+                .as_bytes(),
+            b"/h/\xff"
+        );
     }
 
     #[test]
     fn uri_rejected() {
-        let bad = ["https://x/a.png", "file://host/a.png", "file:relative", "file:///a%2", "file:///a%zz", "", "file://"];
+        let bad = [
+            "https://x/a.png",
+            "file://host/a.png",
+            "file:relative",
+            "file:///a%2",
+            "file:///a%zz",
+            "",
+            "file://",
+        ];
         for b in bad {
             assert_eq!(file_uri_to_path(b), None, "{b}");
         }

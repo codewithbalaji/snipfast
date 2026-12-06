@@ -18,7 +18,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0, warning: None }
+        Config {
+            auto_copy: true,
+            clipboard_history: true,
+            clipboard_linger_max_mins: 0,
+            warning: None,
+        }
     }
 }
 
@@ -28,7 +33,10 @@ pub fn config_path() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = abs(std::env::var_os("APPDATA"));
     #[cfg(not(windows))]
-    let base = base_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"));
+    let base = base_dir(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
     base.map(|d| d.join("snip").join("config.toml"))
 }
 
@@ -58,7 +66,9 @@ fn invalid() -> Config {
 }
 
 pub fn load() -> Config {
-    let Some(path) = config_path() else { return Config::default() };
+    let Some(path) = config_path() else {
+        return Config::default();
+    };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
@@ -81,7 +91,12 @@ mod tests {
     fn config_defaults() {
         assert_eq!(
             Config::default(),
-            Config { auto_copy: true, clipboard_history: true, clipboard_linger_max_mins: 0, warning: None }
+            Config {
+                auto_copy: true,
+                clipboard_history: true,
+                clipboard_linger_max_mins: 0,
+                warning: None
+            }
         );
         assert_eq!(parse("").unwrap(), Config::default());
     }
@@ -89,16 +104,33 @@ mod tests {
     #[test]
     fn config_partial_and_unknown_keys() {
         let c = parse("auto_copy = false\nfuture_key = \"x\"\n").unwrap();
-        assert_eq!(c, Config { auto_copy: false, ..Config::default() });
+        assert_eq!(
+            c,
+            Config {
+                auto_copy: false,
+                ..Config::default()
+            }
+        );
         let c = parse("clipboard_history = false\nclipboard_linger_max_mins = 5").unwrap();
-        assert_eq!(c, Config { auto_copy: true, clipboard_history: false, clipboard_linger_max_mins: 5, warning: None });
+        assert_eq!(
+            c,
+            Config {
+                auto_copy: true,
+                clipboard_history: false,
+                clipboard_linger_max_mins: 5,
+                warning: None
+            }
+        );
     }
 
     #[test]
     fn invalid_config_fails_closed() {
         let c = invalid();
         assert!((c.auto_copy, c.clipboard_history) == (false, false));
-        assert_eq!(c.warning.as_deref(), Some("Config invalid, using safe defaults"));
+        assert_eq!(
+            c.warning.as_deref(),
+            Some("Config invalid, using safe defaults")
+        );
     }
 
     #[test]
@@ -115,7 +147,10 @@ mod tests {
         assert_eq!(base_dir(s("/x"), s("/h")), Some(PathBuf::from("/x")));
         assert_eq!(base_dir(None, s("/h")), Some(PathBuf::from("/h/.config")));
         assert_eq!(base_dir(s(""), s("/h")), Some(PathBuf::from("/h/.config")));
-        assert_eq!(base_dir(s("rel"), s("/h")), Some(PathBuf::from("/h/.config")));
+        assert_eq!(
+            base_dir(s("rel"), s("/h")),
+            Some(PathBuf::from("/h/.config"))
+        );
         assert_eq!(base_dir(None, None), None);
     }
 }

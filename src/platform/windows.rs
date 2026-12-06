@@ -14,6 +14,14 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .first()
         .ok_or_else(|| CaptureError::Failed("No monitor found to capture.".into()))?;
     let image = mon.capture_image().map_err(fail)?;
-    let full = MonRect { x: 0, y: 0, w: image.width(), h: image.height() };
-    Ok(Shot { image, monitors: vec![full] })
+    let full = MonRect {
+        x: 0,
+        y: 0,
+        w: image.width(),
+        h: image.height(),
+    };
+    Ok(Shot {
+        image,
+        monitors: vec![full],
+    })
 }

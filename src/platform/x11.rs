@@ -13,7 +13,10 @@ fn fail(msg: impl std::fmt::Display) -> CaptureError {
 
 pub fn capture() -> Result<Shot, CaptureError> {
     let (conn, screen_num) = x11rb::connect(None).map_err(|e| {
-        fail(format!("Cannot open X display ({}): {e}", std::env::var("DISPLAY").unwrap_or_default()))
+        fail(format!(
+            "Cannot open X display ({}): {e}",
+            std::env::var("DISPLAY").unwrap_or_default()
+        ))
     })?;
     let setup = conn.setup();
     let screen = &setup.roots[screen_num];
@@ -29,8 +32,8 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .pixmap_formats
         .iter()
         .any(|f| f.depth == screen.root_depth && f.bits_per_pixel == 32);
-    let masks_ok = visual
-        .is_some_and(|v| (v.red_mask, v.green_mask, v.blue_mask) == (0xff0000, 0xff00, 0xff));
+    let masks_ok =
+        visual.is_some_and(|v| (v.red_mask, v.green_mask, v.blue_mask) == (0xff0000, 0xff00, 0xff));
     if !matches!(screen.root_depth, 24 | 32)
         || !bpp32
         || !masks_ok
@@ -67,7 +70,12 @@ pub fn capture() -> Result<Shot, CaptureError> {
         })
         .unwrap_or_default();
     if monitors.is_empty() {
-        monitors.push(MonRect { x: 0, y: 0, w: w as u32, h: h as u32 });
+        monitors.push(MonRect {
+            x: 0,
+            y: 0,
+            w: w as u32,
+            h: h as u32,
+        });
     }
     Ok(Shot { image, monitors })
 }

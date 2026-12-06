@@ -19,7 +19,11 @@ pub struct Clip {
 }
 
 fn image_data(img: &RgbaImage) -> ImageData<'static> {
-    ImageData { width: img.width() as usize, height: img.height() as usize, bytes: img.as_raw().clone().into() }
+    ImageData {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        bytes: img.as_raw().clone().into(),
+    }
 }
 
 /// Set the image and, on Linux, block serving it until another app replaces it.
@@ -96,7 +100,8 @@ impl Clip {
         {
             use std::time::{Duration, Instant};
             // One deadline for all threads, not one per thread.
-            let deadline = (max_mins > 0).then(|| Instant::now() + Duration::from_secs(u64::from(max_mins) * 60));
+            let deadline = (max_mins > 0)
+                .then(|| Instant::now() + Duration::from_secs(u64::from(max_mins) * 60));
             for h in self.serving.drain(..) {
                 let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
                 if let Some(Err(e)) = join_within(h, left) {
@@ -112,7 +117,9 @@ impl Clip {
 /// Join the finished threads and drop them from the list; remember the first error.
 #[cfg(target_os = "linux")]
 fn drain_finished(serving: &mut Vec<Serving>, failed: &mut Option<String>) {
-    let (done, running) = std::mem::take(serving).into_iter().partition(|h| h.is_finished());
+    let (done, running) = std::mem::take(serving)
+        .into_iter()
+        .partition(|h| h.is_finished());
     *serving = running;
     for h in done {
         if let Some(Err(e)) = join_within(h, None) {
@@ -135,7 +142,10 @@ fn join_within(h: Serving, limit: Option<std::time::Duration>) -> Option<Result<
             std::thread::sleep(left.min(Duration::from_millis(250)));
         }
     }
-    Some(h.join().unwrap_or_else(|_| Err("the clipboard thread panicked".into())))
+    Some(
+        h.join()
+            .unwrap_or_else(|_| Err("the clipboard thread panicked".into())),
+    )
 }
 
 #[cfg(test)]
@@ -161,7 +171,10 @@ mod tests {
             let ok = std::thread::spawn(|| Ok(()));
             assert_eq!(join_within(ok, None), Some(Ok(())));
             let bad = std::thread::spawn(|| Err("no display".to_string()));
-            assert_eq!(join_within(bad, Some(Duration::from_secs(5))), Some(Err("no display".into())));
+            assert_eq!(
+                join_within(bad, Some(Duration::from_secs(5))),
+                Some(Err("no display".into()))
+            );
         }
 
         #[test]
@@ -197,9 +210,14 @@ mod tests {
             while !bad.is_finished() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let mut clip = Clip { serving: vec![bad], failed: None };
+            let mut clip = Clip {
+                serving: vec![bad],
+                failed: None,
+            };
             let (tx, rx) = mpsc::channel::<()>();
-            clip.start(std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())));
+            clip.start(std::thread::spawn(move || {
+                rx.recv().map_err(|e| e.to_string())
+            }));
             assert_eq!((clip.serving.len(), clip.take_error()), (1, None));
             drop(tx);
             clip.wait_exit(1);
@@ -210,7 +228,9 @@ mod tests {
             let mut clip = Clip::default();
             assert!(!clip.owns());
             let (tx, rx) = mpsc::channel::<()>();
-            clip.start(std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())));
+            clip.start(std::thread::spawn(move || {
+                rx.recv().map_err(|e| e.to_string())
+            }));
             assert!(clip.owns());
             drop(tx); // the thread ends (and fails, as the sender is gone): another app took the clipboard
             let t = Instant::now();
@@ -218,7 +238,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(!clip.owns());
-            assert!(clip.take_error().is_some(), "owns() must not swallow the error take_error reports");
+            assert!(
+                clip.take_error().is_some(),
+                "owns() must not swallow the error take_error reports"
+            );
         }
 
         #[test]

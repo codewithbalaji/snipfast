@@ -19,8 +19,18 @@ pub enum ShapeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     /// Pen: alpha 255. Highlighter: alpha `HL_ALPHA`.
-    Stroke { pts: Vec<[f32; 2]>, color: [u8; 4], width: f32 },
-    Shape { kind: ShapeKind, a: [f32; 2], b: [f32; 2], color: [u8; 4], width: f32 },
+    Stroke {
+        pts: Vec<[f32; 2]>,
+        color: [u8; 4],
+        width: f32,
+    },
+    Shape {
+        kind: ShapeKind,
+        a: [f32; 2],
+        b: [f32; 2],
+        color: [u8; 4],
+        width: f32,
+    },
     /// Hides `ops[i]` (i is before this op's own index).
     Erase(usize),
     /// The last active crop wins; an earlier crop is not destroyed, so a larger re-crop can expand.
@@ -40,7 +50,14 @@ pub struct Doc {
 impl Doc {
     pub fn new(base: RgbaImage) -> Doc {
         let opaque = base.pixels().all(|p| p.0[3] == 255);
-        Doc { base, opaque, ops: Vec::new(), len: 0, rev: 0, changed: Instant::now() }
+        Doc {
+            base,
+            opaque,
+            ops: Vec::new(),
+            len: 0,
+            rev: 0,
+            changed: Instant::now(),
+        }
     }
 
     /// Every base pixel has alpha 255 (so `render` can skip the premultiply loops).
@@ -87,7 +104,10 @@ impl Doc {
     }
 
     pub fn crop(&self) -> Option<PxRect> {
-        self.ops[..self.len].iter().rev().find_map(|o| if let Op::Crop(r) = o { Some(*r) } else { None })
+        self.ops[..self.len]
+            .iter()
+            .rev()
+            .find_map(|o| if let Op::Crop(r) = o { Some(*r) } else { None })
     }
 
     /// Visible Stroke/Shape ops with their index, in paint order. Skips Erase, Crop and erased ops.
@@ -100,7 +120,10 @@ impl Doc {
                 *h = true;
             }
         }
-        self.ops[..self.len].iter().enumerate().filter(move |(i, o)| !hidden[*i] && matches!(o, Op::Stroke { .. } | Op::Shape { .. }))
+        self.ops[..self.len]
+            .iter()
+            .enumerate()
+            .filter(move |(i, o)| !hidden[*i] && matches!(o, Op::Stroke { .. } | Op::Shape { .. }))
     }
 
     /// Topmost drawn op whose outline passes within `tol + width / 2` of `p`.
@@ -123,7 +146,10 @@ impl Doc {
 
 /// Add a point unless it moved less than 1 px from the last one. Capped against runaway drags.
 pub fn push_point(pts: &mut Vec<[f32; 2]>, p: [f32; 2]) {
-    if pts.len() < MAX_POINTS && p.iter().all(|v| v.is_finite()) && pts.last().is_none_or(|l| dist(*l, p) >= 1.0) {
+    if pts.len() < MAX_POINTS
+        && p.iter().all(|v| v.is_finite())
+        && pts.last().is_none_or(|l| dist(*l, p) >= 1.0)
+    {
         pts.push(p);
     }
 }
@@ -148,13 +174,20 @@ pub fn arrow_head(a: [f32; 2], b: [f32; 2], width: f32) -> [[f32; 2]; 2] {
 pub fn outline(op: &Op) -> Vec<Vec<[f32; 2]>> {
     match op {
         Op::Stroke { pts, .. } => vec![pts.clone()],
-        Op::Shape { kind, a, b, width, .. } => {
+        Op::Shape {
+            kind, a, b, width, ..
+        } => {
             let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
             let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
             match kind {
                 ShapeKind::Rect => vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
                 ShapeKind::Ellipse => {
-                    let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0);
+                    let (cx, cy, rx, ry) = (
+                        (x0 + x1) / 2.0,
+                        (y0 + y1) / 2.0,
+                        (x1 - x0) / 2.0,
+                        (y1 - y0) / 2.0,
+                    );
                     // 48 segments, closed (49 points, first == last), so there is no gap to slip through.
                     let mut pts: Vec<[f32; 2]> = (0..=ELLIPSE_SEGMENTS)
                         .map(|i| {
@@ -183,7 +216,11 @@ fn dist(p: [f32; 2], q: [f32; 2]) -> f32 {
 fn seg_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = vx * vx + vy * vy;
-    let t = if l2 == 0.0 { 0.0 } else { (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2).clamp(0.0, 1.0) };
+    let t = if l2 == 0.0 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2).clamp(0.0, 1.0)
+    };
     dist(p, [a[0] + t * vx, a[1] + t * vy])
 }
 
@@ -198,13 +235,28 @@ mod tests {
         Doc::new(RgbaImage::from_pixel(100, 80, Rgba([10, 20, 30, 255])))
     }
     fn stroke(pts: &[[f32; 2]], width: f32) -> Op {
-        Op::Stroke { pts: pts.to_vec(), color: RED, width }
+        Op::Stroke {
+            pts: pts.to_vec(),
+            color: RED,
+            width,
+        }
     }
     fn shape(kind: ShapeKind, a: [f32; 2], b: [f32; 2]) -> Op {
-        Op::Shape { kind, a, b, color: RED, width: 4.0 }
+        Op::Shape {
+            kind,
+            a,
+            b,
+            color: RED,
+            width: 4.0,
+        }
     }
     fn crop(x: u32) -> Op {
-        Op::Crop(PxRect { x, y: 0, w: 10, h: 10 })
+        Op::Crop(PxRect {
+            x,
+            y: 0,
+            w: 10,
+            h: 10,
+        })
     }
     fn drawn_idx(d: &Doc) -> Vec<usize> {
         d.drawn().map(|(i, _)| i).collect()
@@ -323,7 +375,11 @@ mod tests {
         assert_eq!(d.hit_test([25.0, 17.9], 6.0), Some(1));
         assert_eq!(d.hit_test([25.0, 18.2], 6.0), None);
         d.push(Op::Erase(1));
-        assert_eq!(d.hit_test([25.0, 10.0], 0.0), Some(0), "erased ops are ignored");
+        assert_eq!(
+            d.hit_test([25.0, 10.0], 0.0),
+            Some(0),
+            "erased ops are ignored"
+        );
         d.push(Op::Erase(0));
         assert_eq!(d.hit_test([25.0, 10.0], 0.0), None);
     }
@@ -349,23 +405,42 @@ mod tests {
         let (a, b) = ([0.0, 0.0], [100.0, 0.0]);
         let [h0, h1] = arrow_head(a, b, 2.0); // 4 * 2 < 12 -> 12
         assert!((dist(h0, b) - 12.0).abs() < 1e-3 && (dist(h1, b) - 12.0).abs() < 1e-3);
-        assert!((h0[0] - h1[0]).abs() < 1e-3 && (h0[1] + h1[1]).abs() < 1e-3, "mirror image about the shaft");
+        assert!(
+            (h0[0] - h1[0]).abs() < 1e-3 && (h0[1] + h1[1]).abs() < 1e-3,
+            "mirror image about the shaft"
+        );
         assert!(h0[0] < b[0], "heads point back along the shaft");
         let angle = ((h0[1] - b[1]).abs() / dist(h0, b)).asin().to_degrees();
         assert!((angle - 28.0).abs() < 0.1);
         let [h0, _] = arrow_head(a, b, 10.0);
-        assert!((dist(h0, b) - 40.0).abs() < 1e-3, "4 * width once it is above 12");
-        assert_eq!(arrow_head(b, b, 4.0), [b, b], "zero length does not produce NaN");
+        assert!(
+            (dist(h0, b) - 40.0).abs() < 1e-3,
+            "4 * width once it is above 12"
+        );
+        assert_eq!(
+            arrow_head(b, b, 4.0),
+            [b, b],
+            "zero length does not produce NaN"
+        );
     }
 
     #[test]
     fn outline_point_counts() {
         let n = |op: &Op| outline(op).iter().map(Vec::len).collect::<Vec<_>>();
-        assert_eq!(n(&stroke(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], 1.0)), vec![3]);
+        assert_eq!(
+            n(&stroke(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]], 1.0)),
+            vec![3]
+        );
         assert_eq!(n(&shape(ShapeKind::Rect, [0.0, 0.0], [5.0, 5.0])), vec![5]);
-        assert_eq!(n(&shape(ShapeKind::Ellipse, [0.0, 0.0], [5.0, 5.0])), vec![ELLIPSE_SEGMENTS + 1]);
+        assert_eq!(
+            n(&shape(ShapeKind::Ellipse, [0.0, 0.0], [5.0, 5.0])),
+            vec![ELLIPSE_SEGMENTS + 1]
+        );
         assert_eq!(n(&shape(ShapeKind::Line, [0.0, 0.0], [5.0, 5.0])), vec![2]);
-        assert_eq!(n(&shape(ShapeKind::Arrow, [0.0, 0.0], [5.0, 5.0])), vec![2, 2, 2]);
+        assert_eq!(
+            n(&shape(ShapeKind::Arrow, [0.0, 0.0], [5.0, 5.0])),
+            vec![2, 2, 2]
+        );
         assert!(outline(&Op::Erase(0)).is_empty() && outline(&crop(0)).is_empty());
         let ell = &outline(&shape(ShapeKind::Ellipse, [0.0, 0.0], [10.0, 6.0]))[0];
         assert_eq!(ell.first(), ell.last(), "closed");

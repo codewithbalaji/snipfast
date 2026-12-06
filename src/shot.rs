@@ -55,12 +55,16 @@ pub fn cut(shot: &Shot, mon: &MonRect, sel: &Selection) -> Option<RgbaImage> {
         // Clamp to the image so a bad MonRect cannot panic.
         let x1 = (r.x + r.w).min(iw);
         let y1 = (r.y + r.h).min(ih);
-        (r.x < x1 && r.y < y1).then(|| {
-            imageops::crop_imm(&shot.image, r.x, r.y, x1 - r.x, y1 - r.y).to_image()
-        })
+        (r.x < x1 && r.y < y1)
+            .then(|| imageops::crop_imm(&shot.image, r.x, r.y, x1 - r.x, y1 - r.y).to_image())
     };
     match sel {
-        Selection::Full => crop(PxRect { x: mon.x, y: mon.y, w: mon.w, h: mon.h }),
+        Selection::Full => crop(PxRect {
+            x: mon.x,
+            y: mon.y,
+            w: mon.w,
+            h: mon.h,
+        }),
         Selection::Rect(r) => crop(*r),
         Selection::Free(poly) => {
             if poly.len() < 3 || !poly.iter().flatten().all(|v| v.is_finite()) {
@@ -76,7 +80,12 @@ pub fn cut(shot: &Shot, mon: &MonRect, sel: &Selection) -> Option<RgbaImage> {
             if x1 - x0 < 2 || y1 - y0 < 2 {
                 return None;
             }
-            let mut img = crop(PxRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })?;
+            let mut img = crop(PxRect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })?;
             apply_free_mask(&mut img, poly, [x0, y0]);
             Some(img)
         }
@@ -88,7 +97,11 @@ fn apply_free_mask(img: &mut RgbaImage, poly: &[[f32; 2]], origin: [u32; 2]) {
     let (w, h) = img.dimensions();
     let mut pb = PathBuilder::new();
     for (i, p) in poly.iter().enumerate() {
-        if i == 0 { pb.move_to(p[0], p[1]) } else { pb.line_to(p[0], p[1]) }
+        if i == 0 {
+            pb.move_to(p[0], p[1])
+        } else {
+            pb.line_to(p[0], p[1])
+        }
     }
     pb.close();
     let (Some(path), Some(mut mask)) = (pb.finish(), Mask::new(w, h)) else {
@@ -111,24 +124,48 @@ mod tests {
     use super::*;
     use image::Rgba;
 
-    const MON: MonRect = MonRect { x: 10, y: 20, w: 100, h: 50 };
+    const MON: MonRect = MonRect {
+        x: 10,
+        y: 20,
+        w: 100,
+        h: 50,
+    };
 
     fn shot(w: u32, h: u32) -> Shot {
         // Each pixel encodes its own position so crops can be checked.
         let image = RgbaImage::from_fn(w, h, |x, y| Rgba([x as u8, y as u8, 7, 255]));
-        Shot { image, monitors: vec![MonRect { x: 0, y: 0, w, h }] }
+        Shot {
+            image,
+            monitors: vec![MonRect { x: 0, y: 0, w, h }],
+        }
     }
 
     #[test]
     fn drag_normalises_reversed_corners() {
         let r = rect_from_drag([60.0, 50.0], [30.0, 30.0], &MON).unwrap();
-        assert_eq!(r, PxRect { x: 30, y: 30, w: 30, h: 20 });
+        assert_eq!(
+            r,
+            PxRect {
+                x: 30,
+                y: 30,
+                w: 30,
+                h: 20
+            }
+        );
     }
 
     #[test]
     fn drag_clamps_to_monitor() {
         let r = rect_from_drag([-5.0, 0.0], [500.0, 500.0], &MON).unwrap();
-        assert_eq!(r, PxRect { x: 10, y: 20, w: 100, h: 50 });
+        assert_eq!(
+            r,
+            PxRect {
+                x: 10,
+                y: 20,
+                w: 100,
+                h: 50
+            }
+        );
     }
 
     #[test]
@@ -142,7 +179,12 @@ mod tests {
     #[test]
     fn cut_rect_and_full() {
         let s = shot(200, 100);
-        let r = PxRect { x: 5, y: 6, w: 20, h: 10 };
+        let r = PxRect {
+            x: 5,
+            y: 6,
+            w: 20,
+            h: 10,
+        };
         let img = cut(&s, &MON, &Selection::Rect(r)).unwrap();
         assert_eq!(img.dimensions(), (20, 10));
         assert_eq!(img.get_pixel(0, 0).0, [5, 6, 7, 255]);
@@ -156,22 +198,44 @@ mod tests {
     #[test]
     fn cut_outside_image_is_none_and_clamps() {
         let s = shot(50, 50);
-        let far = PxRect { x: 60, y: 60, w: 5, h: 5 };
+        let far = PxRect {
+            x: 60,
+            y: 60,
+            w: 5,
+            h: 5,
+        };
         assert!(cut(&s, &MON, &Selection::Rect(far)).is_none());
-        let edge = PxRect { x: 45, y: 45, w: 20, h: 20 };
-        assert_eq!(cut(&s, &MON, &Selection::Rect(edge)).unwrap().dimensions(), (5, 5));
+        let edge = PxRect {
+            x: 45,
+            y: 45,
+            w: 20,
+            h: 20,
+        };
+        assert_eq!(
+            cut(&s, &MON, &Selection::Rect(edge)).unwrap().dimensions(),
+            (5, 5)
+        );
     }
 
     #[test]
     fn cut_free_masks_outside_polygon() {
         let s = shot(100, 100);
-        let mon = MonRect { x: 0, y: 0, w: 100, h: 100 };
+        let mon = MonRect {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
         // Right triangle: (20,20) (60,20) (20,60).
         let poly = vec![[20.0, 20.0], [60.0, 20.0], [20.0, 60.0]];
         let img = cut(&s, &mon, &Selection::Free(poly)).unwrap();
         assert_eq!(img.dimensions(), (40, 40));
         assert_eq!(img.get_pixel(5, 5).0[3], 255, "inside");
-        assert_eq!(img.get_pixel(35, 35).0, [0, 0, 0, 0], "outside: colour wiped too");
+        assert_eq!(
+            img.get_pixel(35, 35).0,
+            [0, 0, 0, 0],
+            "outside: colour wiped too"
+        );
         // Colour is untouched inside.
         assert_eq!(img.get_pixel(5, 5).0[..3], [25, 25, 7]);
     }
@@ -179,7 +243,12 @@ mod tests {
     #[test]
     fn cut_free_degenerate_is_none() {
         let s = shot(100, 100);
-        let mon = MonRect { x: 0, y: 0, w: 100, h: 100 };
+        let mon = MonRect {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
         assert!(cut(&s, &mon, &Selection::Free(vec![[1.0, 1.0], [50.0, 50.0]])).is_none());
         let thin = vec![[10.0, 10.0], [11.0, 40.0], [10.5, 70.0]];
         assert!(cut(&s, &mon, &Selection::Free(thin)).is_none());
@@ -190,8 +259,18 @@ mod tests {
     #[test]
     fn cut_free_clamps_to_monitor() {
         let s = shot(100, 100);
-        let mon = MonRect { x: 0, y: 0, w: 50, h: 50 };
-        let poly = vec![[-30.0, -30.0], [200.0, -30.0], [200.0, 200.0], [-30.0, 200.0]];
+        let mon = MonRect {
+            x: 0,
+            y: 0,
+            w: 50,
+            h: 50,
+        };
+        let poly = vec![
+            [-30.0, -30.0],
+            [200.0, -30.0],
+            [200.0, 200.0],
+            [-30.0, 200.0],
+        ];
         let img = cut(&s, &mon, &Selection::Free(poly)).unwrap();
         assert_eq!(img.dimensions(), (50, 50));
         assert!(img.pixels().all(|p| p.0[3] == 255));

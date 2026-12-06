@@ -11,11 +11,14 @@ pub fn render(doc: &Doc) -> RgbaImage {
     if !doc.opaque() {
         for px in data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
-            px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
+            px[..3]
+                .iter_mut()
+                .for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
         }
     }
     // None only for a zero-sized image, which `cut` never produces.
-    let Some(mut pm) = tiny_skia::IntSize::from_wh(w, h).and_then(|s| Pixmap::from_vec(data, s)) else {
+    let Some(mut pm) = tiny_skia::IntSize::from_wh(w, h).and_then(|s| Pixmap::from_vec(data, s))
+    else {
         return doc.base.clone();
     };
     for (_, op) in doc.drawn() {
@@ -28,7 +31,9 @@ pub fn render(doc: &Doc) -> RgbaImage {
             if a == 0 {
                 *px = [0, 0, 0, 0]; // explicit, so hidden colour never survives (privacy)
             } else {
-                px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
+                px[..3]
+                    .iter_mut()
+                    .for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
             }
         }
     }
@@ -36,28 +41,50 @@ pub fn render(doc: &Doc) -> RgbaImage {
 }
 
 fn draw(pm: &mut Pixmap, op: &Op) {
-    let (Op::Stroke { color, width, .. } | Op::Shape { color, width, .. }) = op else { return };
+    let (Op::Stroke { color, width, .. } | Op::Shape { color, width, .. }) = op else {
+        return;
+    };
     let mut paint = Paint::default();
     paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
     paint.anti_alias = true;
-    let mut stroke = Stroke { width: *width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
+    let mut stroke = Stroke {
+        width: *width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
 
     let mut pb = PathBuilder::new();
     match op {
-        Op::Shape { kind: ShapeKind::Rect, .. } => {
+        Op::Shape {
+            kind: ShapeKind::Rect,
+            ..
+        } => {
             stroke.line_join = LineJoin::Miter;
             for line in outline(op) {
                 add_polyline(&mut pb, &line);
                 pb.close();
             }
         }
-        Op::Shape { kind: ShapeKind::Ellipse, a, b, .. } => {
-            let r = Rect::from_ltrb(a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
+        Op::Shape {
+            kind: ShapeKind::Ellipse,
+            a,
+            b,
+            ..
+        } => {
+            let r = Rect::from_ltrb(
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[0].max(b[0]),
+                a[1].max(b[1]),
+            );
             let Some(r) = r else { return }; // zero size
             pb.push_oval(r);
         }
         // Stroke, Line, Arrow (shaft + two head segments in one path). A one-point stroke is a zero-length round-cap line, which is a dot.
-        _ => outline(op).iter().for_each(|line| add_polyline(&mut pb, line)),
+        _ => outline(op)
+            .iter()
+            .for_each(|line| add_polyline(&mut pb, line)),
     }
     if let Some(path) = pb.finish() {
         pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
@@ -65,7 +92,9 @@ fn draw(pm: &mut Pixmap, op: &Op) {
 }
 
 fn add_polyline(pb: &mut PathBuilder, pts: &[[f32; 2]]) {
-    let Some((first, rest)) = pts.split_first() else { return };
+    let Some((first, rest)) = pts.split_first() else {
+        return;
+    };
     pb.move_to(first[0], first[1]);
     if rest.is_empty() {
         pb.line_to(first[0], first[1]);
@@ -79,7 +108,9 @@ fn add_polyline(pb: &mut PathBuilder, pts: &[[f32; 2]]) {
 /// A crop fully outside the image (cannot happen today) gives a 1x1 transparent image, never the uncropped one.
 pub fn flatten(doc: &Doc, rendered: &RgbaImage) -> RgbaImage {
     let (iw, ih) = rendered.dimensions();
-    let Some(c) = doc.crop() else { return rendered.clone() };
+    let Some(c) = doc.crop() else {
+        return rendered.clone();
+    };
     let (x1, y1) = ((c.x + c.w).min(iw), (c.y + c.h).min(ih));
     debug_assert!(c.x < x1 && c.y < y1, "crop outside the image");
     if c.x >= x1 || c.y >= y1 {
@@ -104,10 +135,20 @@ mod tests {
     }
     /// Left half opaque, right half cut away (all four channels zero), like a freeform snip.
     fn free_doc() -> Doc {
-        Doc::new(RgbaImage::from_fn(100, 80, |x, _| if x < 50 { Rgba(BASE) } else { Rgba([0, 0, 0, 0]) }))
+        Doc::new(RgbaImage::from_fn(100, 80, |x, _| {
+            if x < 50 {
+                Rgba(BASE)
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        }))
     }
     fn line(y: f32, x0: f32, x1: f32, color: [u8; 4], width: f32) -> Op {
-        Op::Stroke { pts: vec![[x0, y], [x1, y]], color, width }
+        Op::Stroke {
+            pts: vec![[x0, y], [x1, y]],
+            color,
+            width,
+        }
     }
     fn px(img: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
         img.get_pixel(x, y).0
@@ -135,8 +176,13 @@ mod tests {
         d.push(line(20.0, 10.0, 60.0, yellow, 10.0));
         let got = px(&render(&d), 30, 20);
         for i in 0..3 {
-            let want = BASE[i] as f32 + (yellow[i] as f32 - BASE[i] as f32) * HL_ALPHA as f32 / 255.0;
-            assert!((got[i] as f32 - want).abs() <= 2.0, "channel {i}: {} vs {want}", got[i]);
+            let want =
+                BASE[i] as f32 + (yellow[i] as f32 - BASE[i] as f32) * HL_ALPHA as f32 / 255.0;
+            assert!(
+                (got[i] as f32 - want).abs() <= 2.0,
+                "channel {i}: {} vs {want}",
+                got[i]
+            );
         }
         assert_eq!(got[3], 255);
     }
@@ -146,7 +192,17 @@ mod tests {
         let mut d = opaque_doc();
         let yellow = [255, 230, 0, HL_ALPHA];
         // The stroke crosses itself at (30, 20).
-        d.push(Op::Stroke { pts: vec![[10.0, 20.0], [50.0, 20.0], [50.0, 30.0], [30.0, 30.0], [30.0, 10.0]], color: yellow, width: 8.0 });
+        d.push(Op::Stroke {
+            pts: vec![
+                [10.0, 20.0],
+                [50.0, 20.0],
+                [50.0, 30.0],
+                [30.0, 30.0],
+                [30.0, 10.0],
+            ],
+            color: yellow,
+            width: 8.0,
+        });
         let img = render(&d);
         assert_eq!(px(&img, 30, 20), px(&img, 20, 20));
     }
@@ -164,7 +220,11 @@ mod tests {
     #[test]
     fn one_point_stroke_draws_a_dot() {
         let mut d = opaque_doc();
-        d.push(Op::Stroke { pts: vec![[50.0, 40.0]], color: RED, width: 10.0 });
+        d.push(Op::Stroke {
+            pts: vec![[50.0, 40.0]],
+            color: RED,
+            width: 10.0,
+        });
         let img = render(&d);
         assert_eq!(px(&img, 50, 40), RED);
         assert_eq!(px(&img, 50, 47), BASE, "outside the radius");
@@ -175,7 +235,13 @@ mod tests {
         for kind in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Line] {
             let mk = |a, b| {
                 let mut d = opaque_doc();
-                d.push(Op::Shape { kind, a, b, color: RED, width: 4.0 });
+                d.push(Op::Shape {
+                    kind,
+                    a,
+                    b,
+                    color: RED,
+                    width: 4.0,
+                });
                 render(&d)
             };
             let fwd = mk([10.0, 10.0], [70.0, 50.0]);
@@ -189,8 +255,20 @@ mod tests {
     #[test]
     fn rect_and_arrow_pixels() {
         let mut d = opaque_doc();
-        d.push(Op::Shape { kind: ShapeKind::Rect, a: [10.0, 10.0], b: [70.0, 50.0], color: RED, width: 4.0 });
-        d.push(Op::Shape { kind: ShapeKind::Arrow, a: [10.0, 70.0], b: [90.0, 70.0], color: RED, width: 4.0 });
+        d.push(Op::Shape {
+            kind: ShapeKind::Rect,
+            a: [10.0, 10.0],
+            b: [70.0, 50.0],
+            color: RED,
+            width: 4.0,
+        });
+        d.push(Op::Shape {
+            kind: ShapeKind::Arrow,
+            a: [10.0, 70.0],
+            b: [90.0, 70.0],
+            color: RED,
+            width: 4.0,
+        });
         let img = render(&d);
         assert_eq!(px(&img, 40, 10), RED, "top edge");
         assert_eq!(px(&img, 40, 30), BASE, "interior is not filled");
@@ -201,8 +279,18 @@ mod tests {
     #[test]
     fn zero_size_ellipse_and_empty_stroke_do_not_panic() {
         let mut d = opaque_doc();
-        d.push(Op::Shape { kind: ShapeKind::Ellipse, a: [5.0, 5.0], b: [5.0, 5.0], color: RED, width: 4.0 });
-        d.push(Op::Stroke { pts: vec![], color: RED, width: 4.0 });
+        d.push(Op::Shape {
+            kind: ShapeKind::Ellipse,
+            a: [5.0, 5.0],
+            b: [5.0, 5.0],
+            color: RED,
+            width: 4.0,
+        });
+        d.push(Op::Stroke {
+            pts: vec![],
+            color: RED,
+            width: 4.0,
+        });
         render(&d);
     }
 
@@ -226,7 +314,11 @@ mod tests {
         assert_eq!(px(&inked, 70, 20), RED);
         d.push(Op::Erase(0));
         let img = render(&d);
-        assert_eq!(px(&img, 70, 20), [0, 0, 0, 0], "a == 0 -> all four channels zero again");
+        assert_eq!(
+            px(&img, 70, 20),
+            [0, 0, 0, 0],
+            "a == 0 -> all four channels zero again"
+        );
         assert_eq!(img, d.base);
     }
 
@@ -236,12 +328,21 @@ mod tests {
         d.push(line(20.0, 10.0, 90.0, RED, 8.0));
         d.push(Op::Erase(0));
         d.push(line(60.0, 10.0, 40.0, RED, 4.0));
-        d.push(Op::Crop(PxRect { x: 30, y: 10, w: 60, h: 60 }));
+        d.push(Op::Crop(PxRect {
+            x: 30,
+            y: 10,
+            w: 60,
+            h: 60,
+        }));
         let flat = flatten(&d, &render(&d));
         let bytes = export::encode(&flat, Format::Png).unwrap();
         let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(back.dimensions(), (60, 60));
-        assert_eq!(px(&back, 50, 10), [0, 0, 0, 0], "cut-away pixel, still all zero after encode and decode");
+        assert_eq!(
+            px(&back, 50, 10),
+            [0, 0, 0, 0],
+            "cut-away pixel, still all zero after encode and decode"
+        );
         assert_eq!(px(&back, 5, 50), RED);
         assert_eq!(back, flat);
     }
@@ -263,19 +364,31 @@ mod tests {
         d.push(line(20.0, 10.0, 60.0, RED, 6.0));
         let rendered = render(&d);
         assert_eq!(flatten(&d, &rendered), rendered, "no crop: a copy");
-        d.push(Op::Crop(PxRect { x: 20, y: 15, w: 30, h: 20 }));
+        d.push(Op::Crop(PxRect {
+            x: 20,
+            y: 15,
+            w: 30,
+            h: 20,
+        }));
         let flat = flatten(&d, &rendered);
         assert_eq!(flat.dimensions(), (30, 20));
         assert_eq!(flat.get_pixel(0, 0), rendered.get_pixel(20, 15));
         assert_eq!(px(&flat, 10, 5), RED);
-        let back = image::load_from_memory(&export::encode(&flat, Format::Png).unwrap()).unwrap().to_rgba8();
+        let back = image::load_from_memory(&export::encode(&flat, Format::Png).unwrap())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(back, flat);
     }
 
     #[test]
     fn flatten_clamps_a_crop_past_the_edge() {
         let mut d = opaque_doc();
-        d.push(Op::Crop(PxRect { x: 90, y: 70, w: 50, h: 50 }));
+        d.push(Op::Crop(PxRect {
+            x: 90,
+            y: 70,
+            w: 50,
+            h: 50,
+        }));
         assert_eq!(flatten(&d, &render(&d)).dimensions(), (10, 10));
     }
 
@@ -284,19 +397,41 @@ mod tests {
     #[cfg_attr(debug_assertions, should_panic(expected = "crop outside the image"))]
     fn flatten_never_returns_the_uncropped_image_for_an_outside_crop() {
         let mut d = opaque_doc();
-        d.push(Op::Crop(PxRect { x: 200, y: 0, w: 5, h: 5 }));
-        assert_eq!(flatten(&d, &render(&d)).as_raw(), &[0, 0, 0, 0], "1x1 transparent");
+        d.push(Op::Crop(PxRect {
+            x: 200,
+            y: 0,
+            w: 5,
+            h: 5,
+        }));
+        assert_eq!(
+            flatten(&d, &render(&d)).as_raw(),
+            &[0, 0, 0, 0],
+            "1x1 transparent"
+        );
     }
 
     /// Run with `cargo test --release render_timing -- --ignored --nocapture` (both cases below).
     #[test]
     #[ignore]
     fn render_timing() {
-        let base = RgbaImage::from_fn(1920, 1080, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255]));
+        let base = RgbaImage::from_fn(1920, 1080, |x, y| {
+            Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255])
+        });
         let mut d = Doc::new(base);
         for i in 0..50 {
-            let pts = (0..200).map(|j| [(i * 30 + j * 7) as f32 % 1900.0, (j * 5 + i * 11) as f32 % 1060.0]).collect();
-            d.push(Op::Stroke { pts, color: RED, width: 4.0 });
+            let pts = (0..200)
+                .map(|j| {
+                    [
+                        (i * 30 + j * 7) as f32 % 1900.0,
+                        (j * 5 + i * 11) as f32 % 1060.0,
+                    ]
+                })
+                .collect();
+            d.push(Op::Stroke {
+                pts,
+                color: RED,
+                width: 4.0,
+            });
         }
         let t = std::time::Instant::now();
         let img = render(&d);
@@ -309,11 +444,24 @@ mod tests {
     #[test]
     #[ignore]
     fn render_timing_4k() {
-        let base = RgbaImage::from_fn(3840, 2160, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255]));
+        let base = RgbaImage::from_fn(3840, 2160, |x, y| {
+            Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255])
+        });
         let mut d = Doc::new(base);
         for i in 0..10 {
-            let pts = (0..50).map(|j| [(i * 300 + j * 40) as f32 % 3800.0, (j * 25 + i * 90) as f32 % 2100.0]).collect();
-            d.push(Op::Stroke { pts, color: RED, width: 4.0 });
+            let pts = (0..50)
+                .map(|j| {
+                    [
+                        (i * 300 + j * 40) as f32 % 3800.0,
+                        (j * 25 + i * 90) as f32 % 2100.0,
+                    ]
+                })
+                .collect();
+            d.push(Op::Stroke {
+                pts,
+                color: RED,
+                width: 4.0,
+            });
         }
         let t = std::time::Instant::now();
         let img = render(&d);

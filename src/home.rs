@@ -18,22 +18,30 @@ pub fn mode_label(m: Mode) -> &'static str {
 }
 
 pub fn delay_label(d: u32) -> String {
-    if d == 0 { "No delay".into() } else { format!("{d} s") }
+    if d == 0 {
+        "No delay".into()
+    } else {
+        format!("{d} s")
+    }
 }
 
 /// `+ New` and the two dropdowns. True when New was pressed.
 pub fn new_controls(ui: &mut egui::Ui, mode: &mut Mode, delay: &mut u32) -> bool {
     let new = ui.button("+ New").clicked();
-    egui::ComboBox::from_id_salt("snip_mode").selected_text(mode_label(*mode)).show_ui(ui, |ui| {
-        for m in [Mode::Rect, Mode::Free, Mode::Full] {
-            ui.selectable_value(mode, m, mode_label(m));
-        }
-    });
-    egui::ComboBox::from_id_salt("snip_delay").selected_text(delay_label(*delay)).show_ui(ui, |ui| {
-        for d in DELAYS {
-            ui.selectable_value(delay, d, delay_label(d));
-        }
-    });
+    egui::ComboBox::from_id_salt("snip_mode")
+        .selected_text(mode_label(*mode))
+        .show_ui(ui, |ui| {
+            for m in [Mode::Rect, Mode::Free, Mode::Full] {
+                ui.selectable_value(mode, m, mode_label(m));
+            }
+        });
+    egui::ComboBox::from_id_salt("snip_delay")
+        .selected_text(delay_label(*delay))
+        .show_ui(ui, |ui| {
+            for d in DELAYS {
+                ui.selectable_value(delay, d, delay_label(d));
+            }
+        });
     new
 }
 

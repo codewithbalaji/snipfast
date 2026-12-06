@@ -1,4 +1,6 @@
-use image::{ImageEncoder, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
+use image::{
+    ImageEncoder, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder,
+};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,10 @@ pub enum Format {
 
 /// From extension (case-insensitive). None/unknown -> Png with ".png" appended; `appended` is true then.
 pub fn format_for(path: &Path) -> (Format, PathBuf, bool) {
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("png") => (Format::Png, path.to_path_buf(), false),
         Some("jpg" | "jpeg") => (Format::Jpg, path.to_path_buf(), false),
@@ -40,7 +45,12 @@ pub fn encode(img: &RgbaImage, f: Format) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     match f {
         Format::Png => PngEncoder::new(&mut out)
-            .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8)
+            .write_image(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+                image::ExtendedColorType::Rgba8,
+            )
             .map_err(|e| format!("PNG encode failed: {e}"))?,
         Format::Jpg => JpegEncoder::new_with_quality(&mut out, 90)
             .encode_image(&flatten_on_white(img))
@@ -54,7 +64,9 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 /// Atomic, symlink-safe write: O_EXCL temp in the same dir, sync, rename. Mode: an existing regular file keeps its
 /// permission bits (no setuid/sticky); otherwise 0644 minus the umask.
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let name = path.file_name().ok_or_else(|| format!("{} has no file name", path.display()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} has no file name", path.display()))?;
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -93,7 +105,10 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(unix)]
 fn existing_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions().mode() & 0o777)
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .map(|m| m.permissions().mode() & 0o777)
 }
 
 /// Opens the save dialog on its own thread so the event loop keeps running. Receives None if cancelled.
@@ -123,7 +138,10 @@ mod tests {
             TmpDir(d)
         }
         fn names(&self) -> Vec<std::ffi::OsString> {
-            fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name()).collect()
+            fs::read_dir(&self.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
         }
     }
     impl Drop for TmpDir {
@@ -157,10 +175,16 @@ mod tests {
 
     #[test]
     fn encode_roundtrip() {
-        let img = RgbaImage::from_fn(8, 8, |x, _| Rgba([x as u8 * 30, 0, 0, if x == 0 { 0 } else { 255 }]));
-        let png = image::load_from_memory(&encode(&img, Format::Png).unwrap()).unwrap().to_rgba8();
+        let img = RgbaImage::from_fn(8, 8, |x, _| {
+            Rgba([x as u8 * 30, 0, 0, if x == 0 { 0 } else { 255 }])
+        });
+        let png = image::load_from_memory(&encode(&img, Format::Png).unwrap())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(png, img, "PNG is lossless and keeps alpha");
-        let jpg = image::load_from_memory(&encode(&img, Format::Jpg).unwrap()).unwrap().to_rgba8();
+        let jpg = image::load_from_memory(&encode(&img, Format::Jpg).unwrap())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(jpg.dimensions(), (8, 8));
         assert!(jpg.pixels().all(|p| p.0[3] == 255));
         assert!(jpg.get_pixel(0, 4).0[0] > 240, "transparent area is white");
@@ -177,7 +201,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             // 0644 minus whatever the umask removes, never more.
-            assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777 & !0o644, 0);
+            assert_eq!(
+                fs::metadata(&p).unwrap().permissions().mode() & 0o777 & !0o644,
+                0
+            );
         }
     }
 
@@ -191,7 +218,10 @@ mod tests {
         fs::set_permissions(&p, fs::Permissions::from_mode(0o4600)).unwrap(); // setuid must not be copied
         save_atomic(&p, b"new").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"new");
-        assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
     }
 
     #[cfg(unix)]
@@ -206,8 +236,16 @@ mod tests {
         assert_eq!(existing_mode(&p), Some(0o600));
         // The temp file is created with this mode, so it is 0600 from the first byte (umask only removes bits).
         let t = d.0.join("t");
-        OpenOptions::new().write(true).create_new(true).mode(existing_mode(&p).unwrap()).open(&t).unwrap();
-        assert_eq!(fs::metadata(&t).unwrap().permissions().mode() & 0o777 & !0o600, 0);
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(existing_mode(&p).unwrap())
+            .open(&t)
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&t).unwrap().permissions().mode() & 0o777 & !0o600,
+            0
+        );
         let link = d.0.join("l");
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert_eq!(existing_mode(&link), None);
