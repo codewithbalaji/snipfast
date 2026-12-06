@@ -8,12 +8,13 @@ use crate::export;
 use crate::home;
 use crate::ocr;
 use crate::overlay::to_image_px;
-use crate::shot::{MonRect, PxRect};
+use crate::shot::{MonRect, PxRect, tex_image, tex_limit};
 use eframe::egui::{
     self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC,
 };
 use image::RgbaImage;
 use ops::{Doc, HL_ALPHA, Op, ShapeKind};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
@@ -158,8 +159,8 @@ pub struct EditorState {
     /// The stroke or shape being dragged; becomes an op on release.
     draft: Option<Op>,
     doc: Doc,
-    /// `render(&doc)` at `rendered_rev`; the only source of pixels (see `fresh`).
-    rendered: RgbaImage,
+    /// `render(&doc)` at `rendered_rev`; the only source of pixels (see `fresh`). None at rev 0: that is `doc.base`.
+    rendered: Option<RgbaImage>,
     rendered_rev: Option<u64>,
     tex: Option<egui::TextureHandle>,
     /// (rev, history flag) of the last copy that was started. None after a failed serving thread.
@@ -265,7 +266,7 @@ impl EditorState {
             },
             shape_kind: ShapeKind::Rect,
             draft: None,
-            rendered: img.clone(),
+            rendered: None,
             rendered_rev: Some(0),
             doc: Doc::new(img),
             tex: None,
@@ -283,10 +284,9 @@ impl EditorState {
             started: None,
         };
         if cfg.auto_copy {
-            // First auto-copy (M1): the unedited base, with the user's history setting. `rendered` is the base at rev 0.
-            let first = std::mem::take(&mut st.rendered); // no clone; put back right after
-            st.start_copy(clip, &first, cfg.clipboard_history);
-            st.rendered = first;
+            // First auto-copy (M1): the unedited base (rev 0), with the user's history setting.
+            let res = clip.copy(Cow::Borrowed(&st.doc.base), cfg.clipboard_history);
+            st.note_copy(res, cfg.clipboard_history);
         }
         st
     }
@@ -296,14 +296,14 @@ impl EditorState {
     fn fresh(&mut self, ctx: &egui::Context) {
         let stale = self.rendered_rev != Some(self.doc.rev);
         if stale {
-            self.rendered = render::render(&self.doc);
+            self.rendered = Some(render::render(&self.doc));
             self.rendered_rev = Some(self.doc.rev);
         }
         if stale || self.tex.is_none() {
-            let ci = egui::ColorImage::from_rgba_unmultiplied(
-                [self.rendered.width() as _, self.rendered.height() as _],
-                self.rendered.as_raw(),
-            );
+            let img = self.rendered.as_ref().unwrap_or(&self.doc.base); // None = rev 0 = the base
+            let (w, h) = img.dimensions();
+            let limit = tex_limit(ctx.input(|i| i.max_texture_side));
+            let ci = tex_image(img, MonRect { x: 0, y: 0, w, h }, limit); // display only, the image is not resized
             match &mut self.tex {
                 Some(t) => t.set(ci, Default::default()),
                 None => self.tex = Some(ctx.load_texture("snip", ci, Default::default())),
@@ -311,17 +311,23 @@ impl EditorState {
         }
     }
 
-    /// The image to copy or save: the current rev, cropped.
-    fn flat(&mut self, ctx: &egui::Context) -> RgbaImage {
+    /// The image to copy or save: the current rev, cropped. Borrowed (no copy) when there is no crop.
+    fn flat(&mut self, ctx: &egui::Context) -> Cow<'_, RgbaImage> {
         self.fresh(ctx);
-        render::flatten(&self.doc, &self.rendered)
+        render::flatten(&self.doc, self.rendered.as_ref().unwrap_or(&self.doc.base))
     }
 
-    /// Start a copy of `img`, which must be the current rev (see `flat`). Records the rev actually copied.
-    fn start_copy(&mut self, clip: &mut Clip, img: &RgbaImage, history: bool) {
+    /// Copy the current rev (see `flat`) to the clipboard.
+    fn copy_current(&mut self, ctx: &egui::Context, clip: &mut Clip, history: bool) {
+        let res = clip.copy(self.flat(ctx), history);
+        self.note_copy(res, history);
+    }
+
+    /// Record the result of a copy of the current rev (the rev actually copied).
+    fn note_copy(&mut self, res: Result<(), String>, history: bool) {
         let rev = self.doc.rev;
         self.copy_tried_rev = Some(rev);
-        match clip.copy(img, history) {
+        match res {
             Ok(()) => {
                 self.copied = Some((rev, history));
                 self.status = "Copied".into();
@@ -340,8 +346,7 @@ impl EditorState {
             self.copied,
             owns,
         ) {
-            let img = self.flat(ctx);
-            self.start_copy(clip, &img, history);
+            self.copy_current(ctx, clip, history);
         }
     }
 
@@ -731,8 +736,7 @@ pub fn ui(
         st.doc.rev,
         st.doc.changed.elapsed(),
     ) {
-        let img = st.flat(&ctx);
-        st.start_copy(clip, &img, false); // idle copies never ask to be kept in clipboard history
+        st.copy_current(&ctx, clip, false); // idle copies never ask to be kept in clipboard history
     } else if cfg.auto_copy && owns && st.copy_tried_rev != Some(st.doc.rev) {
         ctx.request_repaint_after(Duration::from_millis(250)); // wake up for the idle re-copy
     }
@@ -888,8 +892,7 @@ pub fn ui(
             ui.separator();
             save |= ui.button("Save").clicked();
             if ui.button("Copy").clicked() || copy_ev {
-                let img = st.flat(&ctx);
-                st.start_copy(clip, &img, cfg.clipboard_history);
+                st.copy_current(&ctx, clip, cfg.clipboard_history);
             }
         });
     });
@@ -1297,13 +1300,13 @@ mod tests {
             width: 4.0,
         });
         assert_ne!(st.rendered_rev, Some(st.doc.rev));
-        let flat = st.flat(&ctx);
+        let px = st.flat(&ctx).get_pixel(3, 3).0;
         assert_eq!(
             st.rendered_rev,
             Some(st.doc.rev),
             "flat never returns a stale image"
         );
-        assert_eq!(flat.get_pixel(3, 3).0, [255, 0, 0, 255]);
+        assert_eq!(px, [255, 0, 0, 255]);
         assert_eq!(st.img_px(), [8, 8]);
         edit(&mut st);
         assert_eq!(st.flat(&ctx).dimensions(), (4, 4), "cropped");

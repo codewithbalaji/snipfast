@@ -2,6 +2,7 @@
 //! so what is saved is what is shown.
 use super::ops::{Doc, Op, ShapeKind, outline};
 use image::{RgbaImage, imageops};
+use std::borrow::Cow;
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 /// Full-size image (not cropped): the base plus every visible op.
@@ -104,19 +105,19 @@ fn add_polyline(pb: &mut PathBuilder, pts: &[[f32; 2]]) {
     }
 }
 
-/// `rendered` cropped to the doc's last active crop (clamped to the image), or a copy of it.
+/// `rendered` cropped to the doc's last active crop (clamped to the image), or `rendered` itself (borrowed, no copy).
 /// A crop fully outside the image (cannot happen today) gives a 1x1 transparent image, never the uncropped one.
-pub fn flatten(doc: &Doc, rendered: &RgbaImage) -> RgbaImage {
+pub fn flatten<'a>(doc: &Doc, rendered: &'a RgbaImage) -> Cow<'a, RgbaImage> {
     let (iw, ih) = rendered.dimensions();
     let Some(c) = doc.crop() else {
-        return rendered.clone();
+        return Cow::Borrowed(rendered);
     };
     let (x1, y1) = ((c.x + c.w).min(iw), (c.y + c.h).min(ih));
     debug_assert!(c.x < x1 && c.y < y1, "crop outside the image");
     if c.x >= x1 || c.y >= y1 {
-        return RgbaImage::new(1, 1);
+        return Cow::Owned(RgbaImage::new(1, 1));
     }
-    imageops::crop_imm(rendered, c.x, c.y, x1 - c.x, y1 - c.y).to_image()
+    Cow::Owned(imageops::crop_imm(rendered, c.x, c.y, x1 - c.x, y1 - c.y).to_image())
 }
 
 #[cfg(test)]
@@ -334,7 +335,7 @@ mod tests {
             w: 60,
             h: 60,
         }));
-        let flat = flatten(&d, &render(&d));
+        let flat = flatten(&d, &render(&d)).into_owned();
         let bytes = export::encode(&flat, Format::Png).unwrap();
         let back = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(back.dimensions(), (60, 60));
@@ -363,7 +364,9 @@ mod tests {
         let mut d = opaque_doc();
         d.push(line(20.0, 10.0, 60.0, RED, 6.0));
         let rendered = render(&d);
-        assert_eq!(flatten(&d, &rendered), rendered, "no crop: a copy");
+        let whole = flatten(&d, &rendered);
+        assert!(matches!(whole, Cow::Borrowed(_)), "no crop: no copy");
+        assert_eq!(*whole, rendered);
         d.push(Op::Crop(PxRect {
             x: 20,
             y: 15,
@@ -377,7 +380,7 @@ mod tests {
         let back = image::load_from_memory(&export::encode(&flat, Format::Png).unwrap())
             .unwrap()
             .to_rgba8();
-        assert_eq!(back, flat);
+        assert_eq!(back, *flat);
     }
 
     #[test]

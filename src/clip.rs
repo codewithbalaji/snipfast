@@ -5,6 +5,7 @@
 //! Windows: the clipboard keeps the data without us, so copying is synchronous and `wait_exit` does nothing.
 use arboard::{Clipboard, ImageData};
 use image::RgbaImage;
+use std::borrow::Cow;
 
 #[cfg(target_os = "linux")]
 type Serving = std::thread::JoinHandle<Result<(), String>>;
@@ -28,11 +29,12 @@ enum Payload {
     Text(String),
 }
 
-fn image_data(img: &RgbaImage) -> ImageData<'static> {
+/// Owned input moves its bytes; borrowed input is copied once.
+fn image_data(img: Cow<RgbaImage>) -> ImageData<'static> {
     ImageData {
         width: img.width() as usize,
         height: img.height() as usize,
-        bytes: img.as_raw().clone().into(),
+        bytes: img.into_owned().into_raw().into(),
     }
 }
 
@@ -73,7 +75,7 @@ impl Clip {
     /// Linux: starts a serving thread and returns at once. Earlier threads stay in the list: arboard may end either
     /// one first when we set again in-process, and `wait_exit` must join whichever still serves.
     /// Failures show up later through `take_error`.
-    pub fn copy(&mut self, img: &RgbaImage, history: bool) -> Result<(), String> {
+    pub fn copy(&mut self, img: Cow<RgbaImage>, history: bool) -> Result<(), String> {
         self.copy_payload(Payload::Image(image_data(img)), history)
     }
 
@@ -184,7 +186,7 @@ mod tests {
     #[test]
     fn image_data_keeps_size_and_pixels() {
         let img = RgbaImage::from_fn(3, 2, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
-        let d = image_data(&img);
+        let d = image_data(Cow::Borrowed(&img));
         assert_eq!((d.width, d.height), (3, 2));
         assert_eq!(&d.bytes[..], img.as_raw().as_slice());
     }
