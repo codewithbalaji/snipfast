@@ -191,6 +191,18 @@ mod tests {
         assert_eq!(&d.bytes[..], img.as_raw().as_slice());
     }
 
+    #[test]
+    fn image_data_moves_owned_bytes() {
+        let img = RgbaImage::new(3, 2);
+        let ptr = img.as_raw().as_ptr();
+        let d = image_data(Cow::Owned(img));
+        assert_eq!(
+            d.bytes.as_ptr(),
+            ptr,
+            "an owned (cropped) image is not cloned"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     mod join {
         use super::super::*;
