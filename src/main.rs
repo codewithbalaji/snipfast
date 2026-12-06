@@ -6,6 +6,7 @@ mod daemon;
 mod editor;
 mod export;
 mod home;
+mod ocr;
 mod overlay;
 mod platform;
 mod shot;
