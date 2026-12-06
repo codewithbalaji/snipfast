@@ -210,6 +210,7 @@ fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32)
 /// minimise or maximise: the bar is the recording indicator on X11.
 #[cfg(target_os = "linux")]
 fn morph_to_bar(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| s.interaction.tooltip_delay = crate::recbar::NO_TIPS);
     for c in [
         VC::Fullscreen(false),
         VC::Decorations(false),

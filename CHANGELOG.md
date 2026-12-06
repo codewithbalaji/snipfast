@@ -17,7 +17,7 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Known gaps
 
-- Staying on top of other windows, the border and XWayland behaviour on GNOME are not checked by the developer yet (checked on X11 in Xephyr with Openbox). The bar's tooltips are drawn inside its small window and overlap the bar.
+- Staying on top of other windows, the border and XWayland behaviour on GNOME are not checked by the developer yet (checked on X11 in Xephyr with Openbox).
 - No "Open folder" button after saving.
 
 ## [0.1.0] - 2026-12-06

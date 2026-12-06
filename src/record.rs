@@ -415,8 +415,10 @@ fn outcome(
     }
     if !status.success() {
         return Err(match status.code() {
-            Some(n) => format!("Recording failed (GStreamer exit {n}; see terminal)"),
-            None => "Recording failed (GStreamer ended by a signal; see terminal)".into(),
+            Some(n) => format!(
+                "Recording failed (GStreamer exit {n}). Run snipfast from a terminal to see details."
+            ),
+            None => "Recording failed (GStreamer ended by a signal). Run snipfast from a terminal to see details.".into(),
         });
     }
     match (bytes, stopped) {
@@ -1125,8 +1127,10 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                                 ui.scope_id().with("snip-pill"),
                                 egui::Sense::click_and_drag(),
                             )
-                            .on_hover_text("Show the controls (drag to move)")
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Show the controls")
+                        });
                         toggle = r.clicked();
                         grab = r.drag_started();
                         ui.add_enabled_ui(can_stop, |ui| {
@@ -1673,6 +1677,12 @@ mod tests {
         assert_eq!(o(bad, 0, 9, true), none);
         assert_eq!(o(ExitStatus::from_raw(9), 0, 5, true), none);
         assert!(o(bad, 5, 9, true).unwrap_err().contains("exit 2"));
+        // The bar's text says how to get details (nobody launched from the app grid has a terminal open).
+        let e = o(bad, 5, 9, true).unwrap_err();
+        assert!(
+            e.contains("Run snipfast from a terminal") && !e.contains("see terminal"),
+            "{e}"
+        );
         // Killed by a signal after our stop, with data: kept, exit 0.
         assert_eq!(
             o(ExitStatus::from_raw(9), 5, 9, true),

@@ -18,6 +18,10 @@ const BORDER_GAP: i64 = 2;
 const DASH: f32 = 8.0;
 /// A window manager that clamps the size must not keep us re-sending it for ever.
 const RESIZE_TRIES: u8 = 5;
+/// `tooltip_delay` for the bar's window (seconds, about 11 days): a tooltip is drawn inside the bar-sized window, so it
+/// would cover the bar's own buttons. The widgets keep their accessibility labels.
+pub const NO_TIPS: f32 = 1.0e6;
+
 /// Record red (Fluent "danger").
 pub const RED: Color32 = Color32::from_rgb(232, 17, 35);
 
@@ -284,8 +288,9 @@ pub fn state_icon(ui: &mut Ui, on: bool, ic: (ui::Icon, ui::Icon), tip: &str) {
     } else {
         (ic.1, p.text_disabled)
     };
+    // No hover tooltip (see `NO_TIPS`); the label is for screen readers.
     ui.label(RichText::new(icon.ch).font(ui::font(icon, 18.0)).color(col))
-        .on_hover_text(tip);
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
 }
 
 pub const MIC: (ui::Icon, ui::Icon) = (ui::MIC, ui::MIC_OFF);
