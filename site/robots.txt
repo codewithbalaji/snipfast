@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://codewithbalaji.github.io/snipfast/sitemap.xml

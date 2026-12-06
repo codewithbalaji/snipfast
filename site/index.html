@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SnipFast: open source snipping tool for Linux</title>
+<meta name="description" content="SnipFast is a free, open source snipping tool for Linux (Wayland and X11). Snip, mark up, copy text with OCR and record your screen. Works offline.">
+<link rel="canonical" href="https://codewithbalaji.github.io/snipfast/">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#E8590C" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="img/snipfast.svg" type="image/svg+xml">
+<link rel="icon" href="img/snipfast-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SnipFast">
+<meta property="og:title" content="SnipFast: open source snipping tool for Linux">
+<meta property="og:description" content="Snip, mark up, copy text and record your screen on Linux. Works offline. Your screenshots stay on your computer.">
+<meta property="og:url" content="https://codewithbalaji.github.io/snipfast/">
+<meta property="og:image" content="https://codewithbalaji.github.io/snipfast/img/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="SnipFast logo on an orange background with the text: snip it, mark it, copy the text, record it">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="SnipFast: open source snipping tool for Linux">
+<meta name="twitter:description" content="Snip, mark up, copy text and record your screen on Linux. Works offline. Your screenshots stay on your computer.">
+<meta name="twitter:image" content="https://codewithbalaji.github.io/snipfast/img/social-preview.png">
+<meta name="twitter:image:alt" content="SnipFast logo on an orange background with the text: snip it, mark it, copy the text, record it">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "SnipFast",
+  "description": "A free, open source snipping tool and screen recorder for Linux on Wayland and X11, with annotation and OCR. It works offline.",
+  "url": "https://codewithbalaji.github.io/snipfast/",
+  "image": "https://codewithbalaji.github.io/snipfast/img/social-preview.png",
+  "operatingSystem": "Linux",
+  "applicationCategory": "MultimediaApplication",
+  "softwareVersion": "{{VERSION}}",
+  "downloadUrl": "https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb",
+  "license": "https://opensource.org/license/mit",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Balaji D", "url": "https://github.com/codewithbalaji" }
+}
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="./"><img src="img/snipfast.svg" alt="" width="28" height="28"> SnipFast</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#privacy">Privacy</a>
+      <a href="https://github.com/codewithbalaji/snipfast#readme">Docs</a>
+      <a href="https://github.com/codewithbalaji/snipfast">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero wrap">
+  <h1>A fast, open source <span class="hl">snipping tool</span> for Linux</h1>
+  <p class="lead">Snip any part of your screen, mark it up, copy the text out of it or record it. Works offline. Your screenshots stay on your computer.</p>
+  <p class="cta">
+    <a class="btn primary" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb">Download .deb <small>Debian, Ubuntu · v{{VERSION}}</small></a>
+    <a class="btn" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-linux-x86_64.tar.gz">Download .tar.gz <small>other Linux · v{{VERSION}}</small></a>
+    <a class="btn ghost" href="https://github.com/codewithbalaji/snipfast">View source on GitHub</a>
+  </p>
+  <p class="note">Wayland and X11 · MIT licence · Windows: coming soon</p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="img/screenshot-dark.png">
+    <img class="shot" src="img/screenshot-light.png" width="1026" height="658" alt="The SnipFast editor showing a screenshot, the annotation toolbar and the Text tool">
+  </picture>
+</section>
+
+<section id="features" class="wrap">
+  <h2>What it does</h2>
+  <div class="grid">
+    <article><h3>Snip</h3><p>Capture an area, a window, a freeform shape or the whole screen. Add a delay of 0 to 30 seconds to catch a menu. The overlay covers every monitor.</p></article>
+    <article><h3>Mark it up</h3><p>Pen, highlighter, eraser, rectangle, ellipse, line, arrow, crop, undo and redo. Copy the result or save it as PNG or JPG.</p></article>
+    <article><h3>Copy the text</h3><p>The Text tool finds the lines of text in a snip with tesseract OCR. Copy all of it, or click one line to copy just that line.</p></article>
+    <article><h3>Record</h3><p>Record an area or a screen to an MP4 file, with the mouse cursor. There is no sound yet. This is new in 0.1.0, so see where it runs below.</p></article>
+    <article><h3>Hotkey and tray</h3><p>Run <code>snipfast --daemon</code> for a tray icon and a global shortcut. The default is <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>.</p></article>
+    <article><h3>Light and dark</h3><p>Follows your system theme, like this page.</p></article>
+  </div>
+</section>
+
+<section class="steps wrap" aria-labelledby="steps-h">
+  <h2 id="steps-h">Three steps</h2>
+  <ol>
+    <li><strong>Press the hotkey.</strong> The screen freezes under the capture overlay.</li>
+    <li><strong>Drag over what you need.</strong> Or pick a window, draw a shape or take the full screen.</li>
+    <li><strong>Paste it anywhere.</strong> With auto-copy on, which is the default, the snip is already on the clipboard. Mark it up first if you like.</li>
+  </ol>
+  <img class="shot" src="img/overlay-dark.png" width="1280" height="820" loading="lazy" decoding="async" alt="The SnipFast capture overlay: a dimmed screen with a selected area and a floating toolbar">
+</section>
+
+<section id="privacy" class="wrap">
+  <h2>Private by design</h2>
+  <p>SnipFast has no network code, no telemetry, no history and no logs. Nothing is uploaded and nothing phones home. The <a href="https://github.com/codewithbalaji/snipfast/blob/main/docs/privacy.md">privacy page</a> lists what it does and what it cannot control.</p>
+  <p>One thing to know: a copy goes to the clipboard like any other, so a clipboard manager may keep it. You can ask managers not to, with <code>clipboard_history = false</code>.</p>
+  <p class="strong">This website has no trackers and sets no cookies.</p>
+</section>
+
+<section class="wrap" aria-labelledby="small-h">
+  <h2 id="small-h">Small and quick</h2>
+  <div class="stats">
+    <p><b>about 15 MiB</b><span>release binary</span></p>
+    <p><b>about 110 MB</b><span>RAM with the main window open</span></p>
+    <p><b>about 0.85 s</b><span>cold start to the capture overlay</span></p>
+  </div>
+  <p class="note">Measured on one GNOME laptop. Nothing is compared with other tools. <a href="https://github.com/codewithbalaji/snipfast/blob/main/docs/measurements.md">See how it was measured</a>.</p>
+</section>
+
+<section id="install" class="wrap">
+  <h2>Install</h2>
+  <div class="grid two">
+    <article>
+      <h3>Debian and Ubuntu</h3>
+      <pre><code>sudo apt install ./snipfast_{{VERSION}}_amd64.deb</code></pre>
+      <p>Installs a ready desktop entry and icon.</p>
+    </article>
+    <article>
+      <h3>Other Linux</h3>
+      <pre><code>tar xzf snipfast-{{VERSION}}-linux-x86_64.tar.gz
+install -Dm755 snipfast-{{VERSION}}-linux-x86_64/snipfast ~/.local/bin/snipfast</code></pre>
+      <p>Keep the binary where only you can write.</p>
+    </article>
+    <article>
+      <h3>From source</h3>
+      <pre><code>cargo build --release</code></pre>
+      <p>Needs Rust 1.85 or newer. The binary is <code>target/release/snipfast</code>.</p>
+    </article>
+    <article>
+      <h3>Optional extras</h3>
+      <p>A missing one only turns off its feature.</p>
+      <ul>
+        <li>Copy text: <code>tesseract-ocr</code></li>
+        <li>Recording: the GStreamer packages listed in the <a href="https://github.com/codewithbalaji/snipfast#install">README</a></li>
+      </ul>
+    </article>
+  </div>
+  <h3>Check your download</h3>
+  <p>Compare it with the <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/SHA256SUMS">SHA256SUMS</a> file, or verify the build provenance with the GitHub CLI.</p>
+  <pre><code>sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify snipfast_{{VERSION}}_amd64.deb -R codewithbalaji/snipfast</code></pre>
+</section>
+
+<section class="wrap" aria-labelledby="runs-h">
+  <h2 id="runs-h">Where it runs</h2>
+  <ul class="plain">
+    <li>Tested on GNOME (Wayland) and on X11.</li>
+    <li>KDE is not checked yet.</li>
+    <li>Recording on X11 and on several monitors is not fully verified. <a href="https://github.com/codewithbalaji/snipfast/blob/main/docs/limitations.md">Known limits</a>.</li>
+    <li>Windows: coming soon. <a href="https://github.com/codewithbalaji/snipfast">Watch the repo</a> for releases.</li>
+  </ul>
+</section>
+
+<section id="faq" class="wrap">
+  <h2>Questions</h2>
+  <details><summary>Is SnipFast free?</summary><p>Yes. It is open source under the MIT licence, with no account, no ads and no paid tier.</p></details>
+  <details><summary>Does it work on Wayland?</summary><p>Yes. It uses the desktop portals on Wayland (tested on GNOME) and RandR on X11.</p></details>
+  <details><summary>Does it upload anything?</summary><p>No. SnipFast has no network code. The only links it opens are the source and author links in About, in your own browser, when you click them.</p></details>
+  <details><summary>How do I copy text from a screenshot on Linux?</summary><p>Install <code>tesseract-ocr</code>, take a snip and choose the Text tool. SnipFast boxes each line of text. Click a line to copy it, or copy all of it. English only for now.</p></details>
+  <details><summary>How do I record my screen on Linux?</summary><p>Install the GStreamer packages from the README, switch SnipFast to Video, drag an area (or press Full) and press Start. The result is an MP4 file with the mouse cursor and no sound.</p></details>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>
+      <a href="https://github.com/codewithbalaji/snipfast/blob/main/LICENSE">MIT licence</a> ·
+      <a href="https://github.com/codewithbalaji/snipfast">GitHub</a> ·
+      <a href="https://github.com/codewithbalaji/snipfast/releases">Releases</a> ·
+      <a href="https://github.com/codewithbalaji/snipfast/blob/main/CHANGELOG.md">Changelog</a> ·
+      <a href="https://github.com/codewithbalaji/snipfast/tree/main/docs">Docs</a> ·
+      No trackers
+    </p>
+    <p><a href="https://github.com/codewithbalaji"><span aria-hidden="true">&hearts;</span> Built with love by Balaji D</a></p>
+  </div>
+</footer>
+</body>
+</html>
