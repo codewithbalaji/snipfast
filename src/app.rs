@@ -1,5 +1,5 @@
 //! One root viewport, two stages: the frozen overlay, then (same window, morphed) the editor.
-use crate::{Args, Mode};
+use crate::Args;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::editor::{self, EditorAction, EditorState};
@@ -47,7 +47,7 @@ enum Stage {
     Home(HomeState),
     // The Shot lives only here, so it is freed when the editor takes over.
     Overlay { st: OverlayState, shot: Shot },
-    Editor(EditorState),
+    Editor(Box<EditorState>),
 }
 
 impl<'a> App<'a> {
@@ -70,7 +70,7 @@ impl<'a> App<'a> {
     pub fn editor(img: image::RgbaImage, args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         out.exit = 0;
         let st = EditorState::new(img, cfg, clip, args.mode, args.delay);
-        App { stage: Stage::Editor(st), cfg, out, clip, handoff: None, args }
+        App { stage: Stage::Editor(Box::new(st)), cfg, out, clip, handoff: None, args }
     }
 }
 
@@ -147,7 +147,7 @@ impl eframe::App for App<'_> {
             self.out.exit = 0;
             let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
             morph_to_editor(&ctx, &mut st);
-            self.stage = Stage::Editor(st);
+            self.stage = Stage::Editor(Box::new(st));
         }
     }
 }

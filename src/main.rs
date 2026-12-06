@@ -109,9 +109,9 @@ pub fn child_env(token: Option<&str>) -> [(&'static str, Option<String>); 2] {
 
 /// Start `snip <args>` as a detached child. Error text has the io error and the exe path only, never the token.
 fn spawn_self(s: app::Spawn) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("could not find the snip binary: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("Could not find the snip binary: {e}"))?;
     if !exe.is_file() {
-        return Err(format!("the snip binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
+        return Err(format!("The snip binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
     }
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(&s.args);
@@ -121,7 +121,7 @@ fn spawn_self(s: app::Spawn) -> Result<(), String> {
             None => cmd.env_remove(k),
         };
     }
-    let mut child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
     std::thread::spawn(move || {
         let _ = child.wait(); // reaps the child while this process lingers for the clipboard
     });

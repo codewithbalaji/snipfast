@@ -94,10 +94,10 @@ impl Doc {
     pub fn drawn(&self) -> impl Iterator<Item = (usize, &Op)> {
         let mut hidden = vec![false; self.len];
         for o in &self.ops[..self.len] {
-            if let Op::Erase(i) = o {
-                if let Some(h) = hidden.get_mut(*i) {
-                    *h = true;
-                }
+            if let Op::Erase(i) = o
+                && let Some(h) = hidden.get_mut(*i)
+            {
+                *h = true;
             }
         }
         self.ops[..self.len].iter().enumerate().filter(move |(i, o)| !hidden[*i] && matches!(o, Op::Stroke { .. } | Op::Shape { .. }))

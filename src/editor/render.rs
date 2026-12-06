@@ -9,7 +9,7 @@ pub fn render(doc: &Doc) -> RgbaImage {
     let (w, h) = doc.base.dimensions();
     let mut data = doc.base.as_raw().clone();
     if !doc.opaque() {
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
         }
@@ -23,10 +23,10 @@ pub fn render(doc: &Doc) -> RgbaImage {
     }
     let mut data = pm.take();
     if !doc.opaque() {
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             if a == 0 {
-                px.copy_from_slice(&[0, 0, 0, 0]); // explicit, so hidden colour never survives (privacy)
+                *px = [0, 0, 0, 0]; // explicit, so hidden colour never survives (privacy)
             } else {
                 px[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
             }
