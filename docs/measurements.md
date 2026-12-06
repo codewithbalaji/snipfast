@@ -5,6 +5,7 @@ Every number here was measured on one GNOME Wayland laptop (1920x1080, one monit
 | What | Value | How it was measured |
 |---|---|---|
 | Release binary, with recording | 16,044,856 B (15.3 MiB) | `cargo build --release`, file size, before the audio work. Re-check for each release. |
+| Release binary with the Settings card | 16,524,984 B (15.8 MiB), +311,168 B (+1.9%) over v0.1.1 (16,213,816 B, from the released tarball) | `cargo build --release` at the Settings branch, file size. Same profile (strip, fat LTO); the toolchain was not compared. |
 | Main window memory | about 110 MB | GNOME Resources, main window open. Not a PSS measurement. |
 | Cold start to first overlay frame | 780 to 980 ms over 5 runs (median 845 ms) | temporary first-frame timer (not part of the code); most of it is the silent portal screenshot. Measured on an earlier build. |
 
