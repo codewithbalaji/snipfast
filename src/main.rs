@@ -128,12 +128,12 @@ fn spawn_self(s: app::Spawn) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the pending spawn, if any. On failure: stderr and an error window; true if it failed.
-fn run_spawn(spawn: Option<app::Spawn>) -> bool {
+/// Run the pending spawn, if any. On failure: stderr and an error window headed `what`; true if it failed.
+fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     let Some(s) = spawn else { return false };
     let Err(e) = spawn_self(s) else { return false };
     eprintln!("snip: {e}");
-    show_error(&format!("Could not start the snip. {e}"));
+    show_error(&format!("{what}. {e}"));
     true
 }
 
@@ -219,7 +219,9 @@ fn run_capture(args: Args) -> ExitCode {
         eprintln!("snip: could not start the window: {e}"); // before the linger, which can block for a long time
     }
     if res.is_ok() {
-        run_spawn(out.spawn.take()); // before the linger, which can block for a long time; the editor still exits 0 if it failed
+        // Exit 1 here means Esc in the overlay, so the spawn is the main window; the editor reached means `+ New`.
+        let what = if out.exit == EXIT_DONE { "Could not start the snip" } else { "Could not open the main window" };
+        run_spawn(out.spawn.take(), what); // before the linger, which can block for a long time; the editor still exits 0 if it failed
     }
     clip.wait_exit(cfg.clipboard_linger_max_mins);
     if res.is_err() {
@@ -240,7 +242,7 @@ fn run_home(args: Args) -> ExitCode {
         eprintln!("snip: could not start the window: {e}");
         return ExitCode::from(EXIT_UI);
     }
-    if run_spawn(out.spawn.take()) {
+    if run_spawn(out.spawn.take(), "Could not start the snip") {
         return ExitCode::from(EXIT_CAPTURE);
     }
     ExitCode::from(out.exit)
