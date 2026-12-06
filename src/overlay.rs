@@ -32,6 +32,11 @@ impl OverlayState {
         self.mon
     }
 
+    /// Rect or Free, whichever the toolbar currently has.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// Selection turned out degenerate: stay in the overlay.
     pub fn reset(&mut self) {
         self.drag = None;

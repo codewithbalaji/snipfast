@@ -1,8 +1,8 @@
 //! One root viewport, two stages: the frozen overlay, then (same window, morphed) the editor.
-use crate::Mode;
+use crate::{Args, Mode};
 use crate::clip::Clip;
 use crate::config::Config;
-use crate::editor::{self, EditorState};
+use crate::editor::{self, EditorAction, EditorState};
 use crate::home::{self, HomeState};
 use crate::overlay::{self, OverlayResult, OverlayState};
 use crate::shot::{MonRect, Shot, cut};
@@ -40,6 +40,7 @@ pub struct App<'a> {
     out: &'a mut Outcome,
     clip: &'a mut Clip,
     handoff: Option<Handoff>,
+    args: Args,
 }
 
 enum Stage {
@@ -50,14 +51,14 @@ enum Stage {
 }
 
 impl<'a> App<'a> {
-    pub fn overlay(shot: Shot, mon: MonRect, mode: Mode, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
-        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out, clip, handoff: None }
+    pub fn overlay(shot: Shot, mon: MonRect, args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+        App { stage: Stage::Overlay { st: OverlayState::new(mon, args.mode), shot }, cfg, out, clip, handoff: None, args }
     }
 
     /// `snip` with no `--capture`: the main window.
-    pub fn home(mode: Mode, delay: u32, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+    pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         out.exit = 0;
-        App { stage: Stage::Home(HomeState { mode, delay }), cfg, out, clip, handoff: None }
+        App { stage: Stage::Home(HomeState { mode: args.mode, delay: args.delay }), cfg, out, clip, handoff: None, args }
     }
 
     fn start_handoff(&mut self, frame: &eframe::Frame, args: Vec<String>) {
@@ -66,9 +67,10 @@ impl<'a> App<'a> {
     }
 
     /// `--mode full`: no overlay, the editor opens directly (R7).
-    pub fn editor(img: image::RgbaImage, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+    pub fn editor(img: image::RgbaImage, args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         out.exit = 0;
-        App { stage: Stage::Editor(EditorState::new(img, cfg, clip)), cfg, out, clip, handoff: None }
+        let st = EditorState::new(img, cfg, clip, args.mode, args.delay);
+        App { stage: Stage::Editor(st), cfg, out, clip, handoff: None, args }
     }
 }
 
@@ -102,6 +104,7 @@ impl eframe::App for App<'_> {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         let handing_off = self.handoff.is_some();
+        let args = self.args;
         let next = match &mut self.stage {
             Stage::Home(st) => {
                 if home::ui(st, ui, handing_off) && !handing_off {
@@ -110,12 +113,19 @@ impl eframe::App for App<'_> {
                 None
             }
             Stage::Editor(st) => {
-                editor::ui(st, ui, self.clip, self.cfg, handing_off);
+                if editor::ui(st, ui, self.clip, self.cfg, handing_off) == EditorAction::New && !handing_off {
+                    start = Some(crate::child_args(true, st.mode, st.delay));
+                }
                 None
             }
             Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
                 OverlayResult::Cancel if !handing_off => {
-                    ctx.send_viewport_cmd(VC::Close); // out.exit stays 1
+                    if args.ret {
+                        // Esc after New: back to the main window, with the mode the toolbar has now (exit stays 1).
+                        start = Some(crate::child_args(false, st.mode(), args.delay));
+                    } else {
+                        ctx.send_viewport_cmd(VC::Close);
+                    }
                     None
                 }
                 OverlayResult::None | OverlayResult::Cancel | OverlayResult::Done(_) if handing_off => None,
@@ -125,17 +135,17 @@ impl eframe::App for App<'_> {
                     if img.is_none() {
                         st.reset(); // degenerate selection: stay in the overlay
                     }
-                    img
+                    img.map(|i| (i, st.mode()))
                 }
             },
         };
         if let Some(args) = start {
             self.start_handoff(frame, args);
         }
-        if let Some(img) = next.filter(|_| !handing_off) {
+        if let Some((img, mode)) = next.filter(|_| !handing_off) {
             eprintln!("{}", selection_line(img.width(), img.height(), ctx.pixels_per_point()));
             self.out.exit = 0;
-            let mut st = EditorState::new(img, self.cfg, self.clip);
+            let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
             morph_to_editor(&ctx, &mut st);
             self.stage = Stage::Editor(st);
         }

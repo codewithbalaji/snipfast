@@ -4,6 +4,8 @@ mod render;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
+use crate::home;
+use crate::Mode;
 use crate::overlay::to_image_px;
 use crate::shot::{MonRect, PxRect};
 use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC};
@@ -28,7 +30,20 @@ struct Brush {
     width: f32,
 }
 
+/// What the editor asks of the app after a frame.
+#[derive(Debug, PartialEq)]
+pub enum EditorAction {
+    None,
+    /// `+ New` went through (flush done, discard prompt passed); the app starts the handoff.
+    New,
+}
+
 pub struct EditorState {
+    /// The `+ New` dropdowns (start as the args of this snip).
+    pub mode: Mode,
+    pub delay: u32,
+    /// The discard prompt was raised by New, not by Close.
+    new_after_discard: bool,
     tool: Tool,
     /// The tool to return to when crop mode ends.
     prev_tool: Tool,
@@ -111,8 +126,11 @@ fn flush_copy(auto: bool, hist: bool, rev: u64, copied: Option<(u64, bool)>, own
 }
 
 impl EditorState {
-    pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip) -> Self {
+    pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip, mode: Mode, delay: u32) -> Self {
         let mut st = EditorState {
+            mode,
+            delay,
+            new_after_discard: false,
             tool: Tool::Pen,
             prev_tool: Tool::Pen,
             crop_draft: None,
@@ -342,8 +360,9 @@ fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
 }
 
 /// `handing_off`: New was pressed and the window is about to close. Shortcuts and Copy are ignored then.
-pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config, handing_off: bool) {
+pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config, handing_off: bool) -> EditorAction {
     let ctx = ui.ctx().clone();
+    let mut action = EditorAction::None;
     if let Some(e) = clip.take_error() {
         st.copied = None; // the serving thread failed, so the snip is not on the clipboard
         st.status = e;
@@ -379,7 +398,11 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         (false, false)
     };
     let mut save = save_key;
-    let (mut undo, mut redo, mut apply, mut cancel) = (false, false, false, false);
+    let (mut undo, mut redo, mut apply, mut cancel, mut new) = (false, false, false, false, false);
+    let can_new = st.save_rx.is_none() && !handing_off && !st.confirm_close; // a pending save would be dropped
+    if keys && can_new {
+        new = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
+    }
     if keys && st.tool == Tool::Crop {
         (apply, cancel) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
     }
@@ -396,6 +419,8 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
     }
     egui::Panel::top("editor_bar").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(can_new, |ui| new |= home::new_controls(ui, &mut st.mode, &mut st.delay));
+            ui.separator();
             let before = st.tool;
             for (t, label) in [(Tool::Pen, "Pen"), (Tool::Highlighter, "Highlighter"), (Tool::Eraser, "Eraser"), (Tool::Shapes, "Shapes")] {
                 ui.selectable_value(&mut st.tool, t, label);
@@ -449,6 +474,14 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         st.doc.undo();
     } else if st.tool != Tool::Crop && redo {
         st.doc.redo();
+    }
+    if new && can_new {
+        st.flush(&ctx, clip, cfg); // before the prompt check, as for Close
+        if st.needs_discard_prompt() {
+            (st.confirm_close, st.new_after_discard) = (true, true);
+        } else {
+            action = EditorAction::New;
+        }
     }
     egui::Panel::bottom("editor_status").show(ui, |ui| {
         ui.label(&st.status);
@@ -527,17 +560,23 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
             ui.horizontal(|ui| {
                 if ui.button("Discard").clicked() {
                     st.discard_confirmed = true;
-                    ctx.send_viewport_cmd(VC::Close);
+                    if st.new_after_discard {
+                        (st.confirm_close, st.new_after_discard) = (false, false);
+                        action = EditorAction::New;
+                    } else {
+                        ctx.send_viewport_cmd(VC::Close);
+                    }
                 }
                 if ui.button("Cancel").clicked() {
-                    st.confirm_close = false;
+                    (st.confirm_close, st.new_after_discard) = (false, false);
                 }
             });
         });
         if r.should_close() {
-            st.confirm_close = false;
+            (st.confirm_close, st.new_after_discard) = (false, false);
         }
     }
+    action
 }
 
 #[cfg(test)]
@@ -570,7 +609,7 @@ mod tests {
 
     fn state() -> EditorState {
         let img = RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255]));
-        EditorState::new(img, &cfg(false), &mut Clip::default()) // auto_copy off: never touches the clipboard
+        EditorState::new(img, &cfg(false), &mut Clip::default(), Mode::Rect, 0) // auto_copy off: never touches the clipboard
     }
     fn edit(st: &mut EditorState) {
         st.doc.push(ops::Op::Crop(crate::shot::PxRect { x: 0, y: 0, w: 4, h: 4 }));

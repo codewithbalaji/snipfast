@@ -203,14 +203,14 @@ fn run_capture(args: Args) -> ExitCode {
         };
         drop(shot); // the whole-desktop image is not needed through the clipboard linger
         let vp = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([900.0, 600.0]);
-        (app::App::editor(img, &cfg, &mut out, &mut clip), vp)
+        (app::App::editor(img, args, &cfg, &mut out, &mut clip), vp)
     } else {
         let vp = egui::ViewportBuilder::default()
             .with_title("Snip")
             .with_decorations(false)
             .with_monitor(0)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
-        (app::App::overlay(shot, mon, args.mode, &cfg, &mut out, &mut clip), vp)
+        (app::App::overlay(shot, mon, args, &cfg, &mut out, &mut clip), vp)
     };
     // No persistence: eframe's `persistence` feature is off, so nothing is written.
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
@@ -233,7 +233,7 @@ fn run_home(args: Args) -> ExitCode {
     let cfg = config::load();
     let mut clip = clip::Clip::default();
     let mut out = app::Outcome { exit: EXIT_DONE, spawn: None };
-    let app = app::App::home(args.mode, args.delay, &cfg, &mut out, &mut clip);
+    let app = app::App::home(args, &cfg, &mut out, &mut clip);
     let viewport = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([640.0, 400.0]);
     let res = eframe::run_native("snip", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(|_cc| Ok(Box::new(app))));
     if let Err(e) = &res {
