@@ -105,6 +105,7 @@ mod linux {
         };
         // Composite onto white first, then resize: resizing RGBA mixes the transparent cut-away pixels into the edges.
         let mut rgb = on_white(img);
+        invert_if_dark(&mut rgb);
         if scale > 1 {
             rgb = imageops::resize(&rgb, w * scale, h * scale, imageops::FilterType::Triangle);
         }
@@ -126,6 +127,15 @@ mod linux {
             let [r, g, b, a] = img.get_pixel(x, y).0.map(u32::from);
             image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8))
         })
+    }
+
+    /// Dark themes: tesseract reads light-on-dark only on its second, inverted try (+40-60% time, measured), so
+    /// hand it dark-on-light directly. Mean of all channels below mid-grey counts as dark.
+    fn invert_if_dark(rgb: &mut RgbImage) {
+        let sum: u64 = rgb.as_raw().iter().map(|&b| u64::from(b)).sum();
+        if sum / rgb.as_raw().len().max(1) as u64 <= 127 {
+            imageops::invert(rgb);
+        }
     }
 
     /// Drops lines with no letter or digit (noise such as "-" or "|").
@@ -489,6 +499,40 @@ mod linux {
             let rgb = on_white(&img);
             assert_eq!(rgb.as_raw()[..6], [255, 0, 0, 255, 255, 255]);
             assert!((126..=128).contains(&rgb.as_raw()[6])); // black at half alpha over white
+        }
+
+        #[test]
+        fn invert_if_dark_rules() {
+            let mut dark = RgbImage::from_pixel(4, 4, image::Rgb([20, 30, 40]));
+            invert_if_dark(&mut dark);
+            assert_eq!(dark.get_pixel(0, 0).0, [235, 225, 215]);
+            let mut light = RgbImage::from_pixel(4, 4, image::Rgb([200, 210, 220]));
+            invert_if_dark(&mut light);
+            assert_eq!(light.get_pixel(0, 0).0, [200, 210, 220]);
+        }
+
+        #[test]
+        fn dark_theme_reads_like_light() {
+            if !have_tesseract() {
+                return;
+            }
+            let mut img = fixture();
+            for p in img.pixels_mut() {
+                p.0 = [
+                    30 + (255 - p.0[0]) / 2,
+                    30 + (255 - p.0[1]) / 2,
+                    30 + (255 - p.0[2]) / 2,
+                    255,
+                ];
+            }
+            let Ok(lines) = recognize(&img, [0, 0], &Job::default()) else {
+                panic!("recognize failed")
+            };
+            let has = |w: &str| lines.iter().any(|l| l.text.contains(w));
+            assert!(
+                has("quick") && has("12345") && has("jugs"),
+                "dark theme words missing"
+            );
         }
 
         #[test]
