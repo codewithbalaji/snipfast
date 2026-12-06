@@ -19,6 +19,7 @@ enum Tool {
     Highlighter,
     Eraser,
     Shapes,
+    Crop,
 }
 
 /// Colour and width (base-image px) of a tool. In memory only.
@@ -29,6 +30,10 @@ struct Brush {
 
 pub struct EditorState {
     tool: Tool,
+    /// The tool to return to when crop mode ends.
+    prev_tool: Tool,
+    /// Rectangle being chosen in crop mode (starts as the current crop). Not an op until Apply.
+    crop_draft: Option<PxRect>,
     pen: Brush,
     hl: Brush,
     shape: Brush,
@@ -109,6 +114,8 @@ impl EditorState {
     pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip) -> Self {
         let mut st = EditorState {
             tool: Tool::Pen,
+            prev_tool: Tool::Pen,
+            crop_draft: None,
             pen: Brush { rgb: [255, 0, 0], width: 4.0 },
             hl: Brush { rgb: [255, 235, 0], width: 18.0 },
             shape: Brush { rgb: [255, 0, 0], width: 4.0 },
@@ -215,6 +222,12 @@ pub fn fit_window(ctx: &egui::Context, st: &mut EditorState) {
     st.target = Some(size);
 }
 
+/// Apply in crop mode: the rectangle to push as a `Crop` op, or None when there is nothing new
+/// (no drag, or the draft equals the crop that is already active).
+fn crop_to_apply(draft: Option<PxRect>, current: Option<PxRect>) -> Option<PxRect> {
+    draft.filter(|d| Some(*d) != current)
+}
+
 /// Inverse of `to_image_px`: image px -> screen point, for the picture shown in `shown` (the part `area` of the base).
 fn to_screen(px: [f32; 2], shown: Rect, area: PxRect) -> Pos2 {
     egui::pos2(
@@ -254,6 +267,12 @@ fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, show
                 *b = p;
             }
         }
+        Tool::Crop => {
+            // `area` is the whole image here. Every frame of the drag is anchor (press) to pointer.
+            if (resp.drag_started() || resp.dragged()) && let (Some(a), Some(b)) = (origin(), pos) {
+                st.crop_draft = crate::shot::rect_from_drag(a, b, &mon).or(st.crop_draft);
+            }
+        }
         Tool::Eraser => {
             if (resp.drag_started() || resp.dragged() || resp.clicked()) && let Some(p) = pos {
                 let tol = 6.0 * area.w as f32 / shown.width(); // 6 pt in image px
@@ -291,6 +310,24 @@ fn paint_draft(painter: &egui::Painter, draft: &Op, shown: Rect, area: PxRect) {
             }
         }
     }
+}
+
+/// Dim everything outside the chosen crop rectangle and outline it.
+fn paint_crop(painter: &egui::Painter, r: PxRect, shown: Rect, area: PxRect) {
+    let sel = Rect::from_min_max(
+        to_screen([r.x as f32, r.y as f32], shown, area),
+        to_screen([(r.x + r.w) as f32, (r.y + r.h) as f32], shown, area),
+    );
+    let dim = egui::Color32::from_black_alpha(150);
+    for part in [
+        Rect::from_min_max(shown.min, egui::pos2(shown.max.x, sel.min.y)),
+        Rect::from_min_max(egui::pos2(shown.min.x, sel.max.y), shown.max),
+        Rect::from_min_max(egui::pos2(shown.min.x, sel.min.y), egui::pos2(sel.min.x, sel.max.y)),
+        Rect::from_min_max(egui::pos2(sel.max.x, sel.min.y), egui::pos2(shown.max.x, sel.max.y)),
+    ] {
+        painter.rect_filled(part, 0.0, dim);
+    }
+    painter.rect_stroke(sel, 0.0, egui::Stroke::new(1.5, egui::Color32::WHITE), egui::StrokeKind::Inside);
 }
 
 /// Pure save step: pick the format from the extension, refuse to overwrite a file we only named by appending ".png" (S8).
@@ -342,9 +379,11 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         (false, false)
     };
     let mut save = save_key;
-    let mut undo = false;
-    let mut redo = false;
-    if keys && st.draft.is_none() {
+    let (mut undo, mut redo, mut apply, mut cancel) = (false, false, false, false);
+    if keys && st.tool == Tool::Crop {
+        (apply, cancel) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.consume_key(Modifiers::NONE, Key::Escape)));
+    }
+    if keys && st.draft.is_none() && st.tool != Tool::Crop {
         // Shift variant first: consume_key ignores extra Shift, so Ctrl+Z would also match Ctrl+Shift+Z.
         let (r1, u, r2) = ui.input_mut(|i| {
             (
@@ -363,12 +402,13 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
             }
             if st.tool != before {
                 st.draft = None;
+                st.crop_draft = None; // picking another tool leaves crop mode without an op
             }
             let brush = match st.tool {
                 Tool::Pen => Some(&mut st.pen),
                 Tool::Highlighter => Some(&mut st.hl),
                 Tool::Shapes => Some(&mut st.shape),
-                Tool::Eraser => None,
+                Tool::Eraser | Tool::Crop => None,
             };
             if let Some(b) = brush {
                 ui.color_edit_button_srgb(&mut b.rgb);
@@ -382,8 +422,16 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
                 });
             }
             ui.separator();
-            undo |= ui.add_enabled(st.doc.can_undo(), egui::Button::new("Undo")).clicked();
-            redo |= ui.add_enabled(st.doc.can_redo(), egui::Button::new("Redo")).clicked();
+            if st.tool == Tool::Crop {
+                apply |= ui.button("Apply").clicked();
+                cancel |= ui.button("Cancel").clicked();
+            } else if ui.button("Crop").clicked() {
+                (st.prev_tool, st.tool, st.draft) = (st.tool, Tool::Crop, None);
+                st.crop_draft = st.doc.crop();
+            }
+            let editing = st.tool != Tool::Crop; // undo and redo are off in crop mode
+            undo |= ui.add_enabled(editing && st.doc.can_undo(), egui::Button::new("Undo")).clicked();
+            redo |= ui.add_enabled(editing && st.doc.can_redo(), egui::Button::new("Redo")).clicked();
             ui.separator();
             save |= ui.button("Save").clicked();
             if ui.button("Copy").clicked() || copy_ev {
@@ -392,9 +440,14 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
             }
         });
     });
-    if undo {
+    if st.tool == Tool::Crop && (apply || cancel) {
+        if apply && let Some(r) = crop_to_apply(st.crop_draft, st.doc.crop()) {
+            st.doc.push(Op::Crop(r));
+        }
+        (st.tool, st.crop_draft) = (st.prev_tool, None);
+    } else if st.tool != Tool::Crop && undo {
         st.doc.undo();
-    } else if redo {
+    } else if st.tool != Tool::Crop && redo {
         st.doc.redo();
     }
     egui::Panel::bottom("editor_status").show(ui, |ui| {
@@ -405,19 +458,23 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         let Some(tex) = st.tex.clone() else { return };
         let ppp = ctx.pixels_per_point();
         let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
-        let [cw, ch] = st.img_px().map(|v| v as f32);
-        let (cx, cy) = st.doc.crop().map_or((0.0, 0.0), |c| (c.x as f32, c.y as f32));
+        let full = PxRect { x: 0, y: 0, w: st.doc.base.width(), h: st.doc.base.height() };
+        // Crop mode shows the whole image so the rectangle can be redrawn; otherwise only the active crop.
+        let area = if st.tool == Tool::Crop { full } else { st.doc.crop().unwrap_or(full) };
+        let (cx, cy, cw, ch) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
         let uv = Rect::from_min_max(egui::pos2(cx / bw, cy / bh), egui::pos2((cx + cw) / bw, (cy + ch) / bh));
         let avail = ui.available_rect_before_wrap();
         let nat = Vec2::new(cw, ch) / ppp;
         let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
         let shown = Rect::from_center_size(avail.center(), nat * scale);
         ui.painter().image(tex.id(), shown, uv, egui::Color32::WHITE);
-        let area = st.doc.crop().unwrap_or(PxRect { x: 0, y: 0, w: st.doc.base.width(), h: st.doc.base.height() });
         let resp = ui.interact(shown, Id::unique(egui::IdSalt::new("snip_canvas")), Sense::drag());
         canvas_input(st, ui, &resp, shown, area);
         if let Some(d) = &st.draft {
             paint_draft(&ui.painter_at(shown), d, shown, area);
+        }
+        if st.tool == Tool::Crop && let Some(r) = st.crop_draft {
+            paint_crop(&ui.painter_at(shown), r, shown, area);
         }
     });
 
@@ -641,6 +698,16 @@ mod tests {
         }
         assert_eq!(to_image_px(egui::pos2(50.0, 40.0), shown, &mon), [30.0, 20.0]);
         assert_eq!(to_screen([230.0, 120.0], shown, area), egui::pos2(150.0, 90.0));
+    }
+
+    #[test]
+    fn crop_to_apply_ignores_no_op_applies() {
+        let r = |x| PxRect { x, y: 0, w: 5, h: 5 };
+        assert_eq!(crop_to_apply(None, None), None, "Apply without a drag");
+        assert_eq!(crop_to_apply(None, Some(r(1))), None);
+        assert_eq!(crop_to_apply(Some(r(1)), Some(r(1))), None, "same as the active crop");
+        assert_eq!(crop_to_apply(Some(r(2)), Some(r(1))), Some(r(2)));
+        assert_eq!(crop_to_apply(Some(r(2)), None), Some(r(2)));
     }
 
     #[test]
