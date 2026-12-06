@@ -242,7 +242,10 @@ fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
                 Err(e) => e,
             }
         } else {
-            "not available yet".to_string()
+            match x11_hotkey(hk, &tx) {
+                Ok(()) => "the X11 connection closed".to_string(),
+                Err(e) => e,
+            }
         };
         let _ = tx.send(Msg::HotkeyGone(why));
     });
@@ -300,6 +303,61 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
 /// Returns false if the tray could not start.
 fn start_tray(_tx: mpsc::Sender<Msg>) -> bool {
     false
+}
+
+/// First keycode whose column 0 (no modifier) is `sym`. `keysyms` is `get_keyboard_mapping` data: `per` entries per
+/// keycode, starting at keycode `min`. Other columns (shifted, AltGr) are ignored.
+fn keycode_for(min: u8, per: u8, keysyms: &[u32], sym: u32) -> Option<u8> {
+    let per = usize::from(per);
+    if per == 0 {
+        return None;
+    }
+    let i = keysyms.chunks(per).position(|c| c[0] == sym)?;
+    u8::try_from(usize::from(min) + i).ok()
+}
+
+/// X11: grab the key on the root window. One grab per NumLock and CapsLock combination, or a lit lock key would hide
+/// the hotkey. Returns the reason text when it stops. If one grab fails, returning drops the connection, which releases
+/// the grabs that did succeed.
+fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, GrabMode, ModMask};
+    let (conn, screen) =
+        x11rb::connect(None).map_err(|_| "could not connect to the X server".to_string())?;
+    let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+    let root = conn.setup().roots[screen].root;
+    let map = conn
+        .get_keyboard_mapping(min, max - min + 1)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    let kc = keycode_for(min, map.keysyms_per_keycode, &map.keysyms, hk.keysym())
+        .ok_or_else(|| format!("{} is not on this keyboard layout", hk.portal()))?;
+    let taken = || format!("{} is taken by another program", hk.portal());
+    let (lock, numlock) = (2u16, 16u16); // LOCK (CapsLock) and MOD2 (NumLock on the standard layout)
+    for extra in [0, lock, numlock, lock | numlock] {
+        // ASYNC for both: SYNC would freeze the keyboard until AllowEvents. owner_events = false: the root window
+        // gets the key, nothing else is redirected.
+        conn.grab_key(
+            false,
+            root,
+            ModMask::from(hk.x11_mask() | extra),
+            kc,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        )
+        .map_err(|_| taken())?
+        .check()
+        .map_err(|_| taken())?;
+    }
+    loop {
+        if let Event::KeyPress(_) = conn.wait_for_event().map_err(|e| e.to_string())? {
+            if tx.send(Msg::Snip(None)).is_err() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 // ---- run ----
@@ -416,6 +474,27 @@ mod tests {
         assert_eq!(valid_token("a\0b"), None);
         assert!(valid_token(&"x".repeat(4096)).is_some());
         assert_eq!(valid_token(&"x".repeat(4097)), None);
+    }
+
+    #[test]
+    fn keycode_lookup() {
+        // 3 keycodes (min 8), 2 columns each: [a A] [s S] [x s]
+        let m = [97, 65, 115, 83, 120, 115];
+        assert_eq!(keycode_for(8, 2, &m, 97), Some(8));
+        assert_eq!(
+            keycode_for(8, 2, &m, 115),
+            Some(9),
+            "column 0 only: keycode 10 has s in column 1"
+        );
+        assert_eq!(keycode_for(8, 2, &m, 65), None);
+        assert_eq!(keycode_for(8, 2, &m, 1), None);
+        assert_eq!(keycode_for(8, 0, &m, 97), None);
+        // keycode 255 is the last one that fits; 256 does not overflow
+        let mut big = vec![0u32; 2 * 248];
+        big[2 * 247] = 7;
+        assert_eq!(keycode_for(8, 2, &big, 7), Some(255));
+        big.extend([0, 0, 9, 0]);
+        assert_eq!(keycode_for(8, 2, &big, 9), None);
     }
 
     #[test]
