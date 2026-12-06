@@ -77,7 +77,11 @@ pub fn capture() -> Result<Shot, CaptureError> {
             h: h as u32,
         });
     }
-    Ok(Shot { image, monitors })
+    Ok(Shot {
+        image,
+        monitors,
+        windows: None,
+    })
 }
 
 /// Z_PIXMAP, 32 bpp, LSB-first, masks R=0xff0000 G=0xff00 B=0xff -> RGBA with alpha 255.

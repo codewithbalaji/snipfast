@@ -4,7 +4,17 @@ use tiny_skia::{FillRule, Mask, PathBuilder, Transform};
 /// Whole desktop, physical pixels. Image origin = top-left of the virtual desktop (normalised to 0,0).
 pub struct Shot {
     pub image: RgbaImage,
+    /// Index i = winit monitor i (platform code builds this in winit's enumeration order).
     pub monitors: Vec<MonRect>,
+    /// Pickable windows in image px, front-most first. None = this platform cannot list windows (Wayland).
+    pub windows: Option<Vec<PxRect>>,
+}
+
+/// Largest texture side egui-wgpu asks the GPU for (egui-wgpu setup.rs `required_limits`).
+pub const MAX_TEX: u32 = 8192;
+
+pub fn fits(w: u32, h: u32) -> bool {
+    w <= MAX_TEX && h <= MAX_TEX
 }
 
 /// One monitor's area inside Shot.image, in image pixels. Order = platform enumeration order (not reordered).
@@ -23,6 +33,77 @@ pub struct PxRect {
     pub y: u32,
     pub w: u32,
     pub h: u32,
+}
+
+/// Intersect a rect (any i64 coords) with the image. None if the result is under 2 px either way.
+pub fn clamp_rect(x: i64, y: i64, w: i64, h: i64, img: (u32, u32)) -> Option<PxRect> {
+    let axis = |p: i64, len: i64, max: u32| {
+        let (lo, hi) = (p.max(0), p.saturating_add(len).min(max as i64));
+        (hi - lo >= 2).then_some((lo as u32, (hi - lo) as u32))
+    };
+    let (x, w) = axis(x, w, img.0)?;
+    let (y, h) = axis(y, h, img.1)?;
+    Some(PxRect { x, y, w, h })
+}
+
+/// Front-most window containing the image-px point `p`. `wins` is front-to-back.
+pub fn window_at(wins: &[PxRect], p: [f32; 2]) -> Option<PxRect> {
+    wins.iter().copied().find(|r| {
+        p[0] >= r.x as f32
+            && p[0] < (r.x + r.w) as f32
+            && p[1] >= r.y as f32
+            && p[1] < (r.y + r.h) as f32
+    })
+}
+
+/// What Full snips: the whole desktop if one texture can hold it, else monitor 0.
+pub fn full_rect(shot: &Shot) -> MonRect {
+    let (w, h) = shot.image.dimensions();
+    let whole = MonRect { x: 0, y: 0, w, h };
+    if fits(w, h) {
+        whole
+    } else {
+        shot.monitors.first().copied().unwrap_or(whole)
+    }
+}
+
+/// Place per-monitor captures at their desktop origins on one opaque-black canvas (gaps stay black).
+/// Returns the canvas, each part's MonRect (same order as `parts`) and the desktop origin that was shifted to 0,0.
+/// None if `parts` is empty, a part is empty, or the canvas would exceed 2^27 px. Parts are consumed while copying.
+#[cfg(any(windows, test))]
+pub fn stitch(parts: Vec<(i32, i32, RgbaImage)>) -> Option<(RgbaImage, Vec<MonRect>, (i64, i64))> {
+    const MAX_PX: u64 = 1 << 27;
+    if parts.is_empty()
+        || parts
+            .iter()
+            .any(|(_, _, i)| i.width() == 0 || i.height() == 0)
+    {
+        return None;
+    }
+    let ext = |f: fn(&(i32, i32, RgbaImage)) -> (i64, i64)| {
+        let lo = parts.iter().map(|p| f(p).0).min()?;
+        let hi = parts.iter().map(|p| f(p).1).max()?;
+        Some((lo, hi))
+    };
+    let (x0, x1) = ext(|p| (p.0 as i64, p.0 as i64 + p.2.width() as i64))?;
+    let (y0, y1) = ext(|p| (p.1 as i64, p.1 as i64 + p.2.height() as i64))?;
+    let (w, h) = ((x1 - x0) as u64, (y1 - y0) as u64);
+    if w.checked_mul(h)? > MAX_PX {
+        return None;
+    }
+    let mut canvas = RgbaImage::from_pixel(w as u32, h as u32, image::Rgba([0, 0, 0, 255]));
+    let mut mons = Vec::with_capacity(parts.len());
+    for (x, y, img) in parts {
+        let (px, py) = ((x as i64 - x0) as u32, (y as i64 - y0) as u32);
+        mons.push(MonRect {
+            x: px,
+            y: py,
+            w: img.width(),
+            h: img.height(),
+        });
+        imageops::replace(&mut canvas, &img, px as i64, py as i64);
+    }
+    Some((canvas, mons, (x0, y0)))
 }
 
 pub enum Selection {
@@ -137,6 +218,7 @@ mod tests {
         Shot {
             image,
             monitors: vec![MonRect { x: 0, y: 0, w, h }],
+            windows: None,
         }
     }
 
@@ -274,5 +356,154 @@ mod tests {
         let img = cut(&s, &mon, &Selection::Free(poly)).unwrap();
         assert_eq!(img.dimensions(), (50, 50));
         assert!(img.pixels().all(|p| p.0[3] == 255));
+    }
+
+    fn pr(x: u32, y: u32, w: u32, h: u32) -> PxRect {
+        PxRect { x, y, w, h }
+    }
+
+    #[test]
+    fn clamp_rect_cases() {
+        let img = (100, 50);
+        assert_eq!(clamp_rect(10, 10, 20, 20, img), Some(pr(10, 10, 20, 20)));
+        assert_eq!(clamp_rect(-10, -5, 30, 20, img), Some(pr(0, 0, 20, 15)));
+        assert_eq!(clamp_rect(90, 40, 50, 50, img), Some(pr(90, 40, 10, 10)));
+        assert!(clamp_rect(200, 0, 20, 20, img).is_none(), "outside");
+        assert!(
+            clamp_rect(99, 10, 20, 20, img).is_none(),
+            "1 px wide after clamp"
+        );
+        assert!(clamp_rect(10, 10, 1, 20, img).is_none());
+        assert_eq!(
+            clamp_rect(0, 0, i64::MAX, i64::MAX, img),
+            Some(pr(0, 0, 100, 50))
+        );
+        assert!(clamp_rect(i64::MAX, i64::MAX, i64::MAX, 5, img).is_none());
+        assert!(clamp_rect(i64::MIN, 0, 5, 5, img).is_none());
+    }
+
+    #[test]
+    fn window_at_front_most_wins() {
+        let wins = [pr(10, 10, 50, 50), pr(0, 0, 100, 100)];
+        assert_eq!(window_at(&wins, [20.0, 20.0]), Some(wins[0]));
+        assert_eq!(window_at(&wins, [80.0, 80.0]), Some(wins[1]));
+        assert_eq!(window_at(&wins, [100.0, 50.0]), None, "right edge excluded");
+        assert_eq!(window_at(&[], [1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn fits_and_full_rect() {
+        assert!(fits(MAX_TEX, MAX_TEX));
+        assert!(!fits(MAX_TEX + 1, 10));
+        let mut s = shot(200, 100);
+        s.monitors = vec![
+            MonRect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 100,
+            },
+            MonRect {
+                x: 100,
+                y: 0,
+                w: 100,
+                h: 100,
+            },
+        ];
+        assert_eq!(
+            full_rect(&s),
+            MonRect {
+                x: 0,
+                y: 0,
+                w: 200,
+                h: 100
+            }
+        );
+        s.image = RgbaImage::new(3 * 3840, 10);
+        assert_eq!(full_rect(&s), s.monitors[0], "too wide for a texture");
+    }
+
+    #[test]
+    fn cut_rect_is_not_clamped_to_the_monitor() {
+        // A window that spans two monitors is snipped whole.
+        let s = shot(200, 100);
+        let mon = MonRect {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        let img = cut(&s, &mon, &Selection::Rect(pr(50, 10, 120, 20))).unwrap();
+        assert_eq!(img.dimensions(), (120, 20));
+    }
+
+    fn solid(w: u32, h: u32, c: u8) -> RgbaImage {
+        RgbaImage::from_pixel(w, h, Rgba([c, c, c, 255]))
+    }
+
+    #[test]
+    fn stitch_places_parts_and_fills_gaps_black() {
+        // Left monitor at x = -1920, one 10 px lower than the right one, with a 5 px gap between them.
+        let (img, mons, origin) =
+            stitch(vec![(0, 0, solid(4, 4, 200)), (-9, 10, solid(4, 4, 100))]).unwrap();
+        assert_eq!(origin, (-9, 0));
+        assert_eq!(img.dimensions(), (13, 14));
+        assert_eq!(
+            mons,
+            vec![
+                MonRect {
+                    x: 9,
+                    y: 0,
+                    w: 4,
+                    h: 4
+                },
+                MonRect {
+                    x: 0,
+                    y: 10,
+                    w: 4,
+                    h: 4
+                }
+            ]
+        );
+        assert_eq!(img.get_pixel(9, 0).0, [200, 200, 200, 255]);
+        assert_eq!(img.get_pixel(0, 10).0, [100, 100, 100, 255]);
+        assert_eq!(img.get_pixel(5, 5).0, [0, 0, 0, 255], "gap is opaque black");
+    }
+
+    #[test]
+    fn stitch_negative_origin_1920() {
+        let (img, mons, origin) =
+            stitch(vec![(0, 0, solid(2, 2, 1)), (-1920, 0, solid(1920, 2, 2))]).unwrap();
+        assert_eq!(origin, (-1920, 0));
+        assert_eq!(img.width(), 1922);
+        assert_eq!(mons[0].x, 1920);
+        assert_eq!(mons[1].x, 0);
+    }
+
+    #[test]
+    fn stitch_extreme_origins_do_not_overflow_and_cap_applies() {
+        let ok = stitch(vec![
+            (-32768, 0, solid(1, 1, 1)),
+            (32767, 0, solid(1, 1, 1)),
+        ])
+        .unwrap();
+        assert_eq!(ok.0.dimensions(), (65536, 1));
+        assert!(
+            stitch(vec![
+                (-32768, -32768, solid(1, 1, 1)),
+                (32767, 32767, solid(1, 1, 1))
+            ])
+            .is_none(),
+            "65536 x 65536 px is above 2^27"
+        );
+        assert!(
+            stitch(vec![
+                (i32::MIN, i32::MIN, solid(1, 1, 1)),
+                (i32::MAX, i32::MAX, solid(1, 1, 1))
+            ])
+            .is_none()
+        );
+        assert!(stitch(vec![]).is_none());
+        assert!(stitch(vec![(0, 0, RgbaImage::new(0, 5))]).is_none());
     }
 }

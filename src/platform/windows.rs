@@ -23,5 +23,6 @@ pub fn capture() -> Result<Shot, CaptureError> {
     Ok(Shot {
         image,
         monitors: vec![full],
+        windows: None,
     })
 }
