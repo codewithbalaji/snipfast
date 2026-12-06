@@ -84,10 +84,16 @@ mod linux {
     /// The TSV of a dense 4K image was 215 KB.
     const MAX_OUT: usize = 4 << 20;
     const INSTALL: &str = "Install tesseract-ocr to read text (sudo apt install tesseract-ocr)";
+    /// The `--list-langs` probe: a broken install must not hang the worker for good.
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+    const PROBE_MAX: usize = 64 << 10;
     const CANCELLED: &str = "Text detection cancelled";
     const HEADER: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
 
     pub fn read(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Line>, String> {
+        if job.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
         let (w, h) = img.dimensions();
         if w.min(h) < MIN_SIDE {
             return Ok(vec![]);
@@ -199,16 +205,19 @@ mod linux {
             .find_map(|d| trusted(&d.join(name), uid))
     }
 
-    /// The canonical path if it is a regular executable file that nobody else can replace: not world-writable, parent
-    /// dir not world-writable, owned by root or by us.
+    /// The canonical path if it is a regular executable file that nobody else can replace: file, its folder and the
+    /// folder it was found in (before following symlinks) not group- or world-writable, owned by root or by us.
     fn trusted(p: &Path, uid: u32) -> Option<PathBuf> {
+        const WRITABLE: u32 = 0o022;
+        let found_in = p.parent()?.metadata().ok()?;
         let p = p.canonicalize().ok()?;
         let m = p.metadata().ok()?;
         let parent = p.parent()?.metadata().ok()?;
         (m.is_file()
             && m.mode() & 0o111 != 0
-            && m.mode() & 0o002 == 0
-            && parent.mode() & 0o002 == 0
+            && [m.mode(), parent.mode(), found_in.mode()]
+                .iter()
+                .all(|x| x & WRITABLE == 0)
             && (m.uid() == 0 || m.uid() == uid))
             .then_some(p)
     }
@@ -236,15 +245,10 @@ mod linux {
                 my_uid().ok_or(INSTALL)?,
             )
             .ok_or(INSTALL)?;
-            let out = Command::new(&exe)
-                .arg("--list-langs")
-                .env_clear()
-                .current_dir("/")
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .map_err(|_| INSTALL)?;
-            String::from_utf8_lossy(&out.stdout)
+            let mut cmd = Command::new(&exe);
+            cmd.arg("--list-langs");
+            let out = capture(cmd, PROBE_MAX, PROBE_TIMEOUT).ok_or(INSTALL)?;
+            String::from_utf8_lossy(&out)
                 .lines()
                 .any(|l| l == "eng")
                 .then_some(exe)
@@ -252,6 +256,48 @@ mod linux {
         })
         .as_deref()
         .map_err(Clone::clone)
+    }
+
+    /// Stdout (at most `cap` bytes) of a short helper run with a clean environment, or None if it could not start or
+    /// did not exit within `timeout` (then it is killed and reaped).
+    fn capture(mut cmd: Command, cap: usize, timeout: Duration) -> Option<Vec<u8>> {
+        let mut child = cmd
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let Some(out) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        std::thread::scope(|s| {
+            let reader = s.spawn(move || {
+                let mut buf = Vec::new();
+                let _ = out.take(cap as u64).read_to_end(&mut buf);
+                buf
+            });
+            let start = Instant::now();
+            let exited = loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break true,
+                    Ok(None) if start.elapsed() < timeout => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                }
+            };
+            // Joined after the exit or kill: the pipe is closed, so the reader ends.
+            let buf = reader.join().unwrap_or_default();
+            exited.then_some(buf)
+        })
     }
 
     /// Kills and reaps the child on every exit path, panics included (no zombies).
@@ -276,6 +322,9 @@ mod linux {
         // Always start with a valid header: any other stdin makes tesseract read it as a list of file names.
         let head = format!("P6\n{w} {h}\n255\n");
         debug_assert_eq!(rgb.as_raw().len(), w as usize * h as usize * 3);
+        // The slot lock is held from the cancel check to the store: `cancel()` sets its flag and then locks the slot,
+        // so it either stops us before the spawn or finds and kills the stored child.
+        let mut slot = job.slot();
         if job.is_cancelled() {
             return Err(CANCELLED.into());
         }
@@ -305,7 +354,8 @@ mod linux {
             let _ = child.wait();
             return Err("Text detection failed (pipes)".into());
         };
-        *job.slot() = Some(child);
+        *slot = Some(child);
+        drop(slot);
         let _reap = Reap(job);
         let (status, tsv) = std::thread::scope(|s| {
             // A write error (EPIPE after a kill, or a tesseract that quit early) is normal.
@@ -506,6 +556,19 @@ mod linux {
             // Skipped: relative entry, folder, non-executable, world-writable file, world-writable parent.
             let skipped = [PathBuf::from("rel"), dir, noexec, ww_file, ww_dir.clone()];
             assert_eq!(find(skipped.clone(), "tool", uid), None);
+            // Group-writable file or parent, and a symlink found in a world-writable folder, are skipped too.
+            let (gw_file, gw_dir, link_dir) = (mk("gwfile"), mk("gwdir"), mk("link"));
+            file(&gw_file, 0o775);
+            file(&gw_dir, 0o755);
+            std::fs::set_permissions(&gw_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+            std::os::unix::fs::symlink(good.join("tool"), link_dir.join("tool")).unwrap();
+            assert_eq!(find([gw_file, gw_dir.clone()], "tool", uid), None);
+            assert_eq!(
+                find([link_dir.clone(), good.clone()], "tool", uid),
+                Some(canon(&good))
+            );
+            std::fs::set_permissions(&link_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(find([link_dir.clone()], "tool", uid), None);
             // First executable match wins.
             let all = skipped.into_iter().chain([good.clone(), good2.clone()]);
             assert_eq!(find(all, "tool", uid), Some(canon(&good)));
@@ -529,8 +592,35 @@ mod linux {
                 ]
             );
 
-            std::fs::set_permissions(&ww_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for d in [ww_dir, gw_dir, link_dir] {
+                std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
             std::fs::remove_dir_all(&base).unwrap();
+        }
+
+        #[test]
+        fn capture_rules() {
+            let run = |exe: &str, arg: &str, cap, ms| {
+                let mut c = Command::new(exe);
+                c.arg(arg);
+                let t = Instant::now();
+                let r = capture(c, cap, Duration::from_millis(ms));
+                (r, t.elapsed())
+            };
+            // Exits in time: its stdout.
+            let (r, _) = run("/bin/echo", "eng", 64, 5000);
+            assert_eq!(r.as_deref(), Some(b"eng\n".as_slice()));
+            // Never exits: killed at the deadline.
+            let (r, took) = run("/bin/sleep", "30", 64, 200);
+            assert!(
+                r.is_none() && took < Duration::from_secs(3),
+                "timeout not enforced"
+            );
+            // Endless output: capped, the writer gets SIGPIPE.
+            let (r, took) = run("/usr/bin/yes", "x", 100, 5000);
+            assert!(r.is_some_and(|b| b.len() == 100) && took < Duration::from_secs(3));
+            // Cannot start.
+            assert!(run("/nonexistent/tool", "x", 64, 200).0.is_none());
         }
 
         #[test]
@@ -609,7 +699,7 @@ mod linux {
             job.cancel();
             let t = Instant::now();
             let r = recognize(&fixture(), [0, 0], &job);
-            assert!(r.err().as_deref() == Some(CANCELLED) || tesseract().is_err());
+            assert!(r.err().as_deref() == Some(CANCELLED), "must be cancelled");
             assert!(t.elapsed() < Duration::from_secs(1));
         }
 
@@ -647,12 +737,9 @@ mod linux {
                 return;
             }
             let job = Job::default();
+            let rgb = on_white(&tiled(1920, 1080)); // built before the clock starts
             let t = Instant::now();
-            let r = run_with(
-                &on_white(&tiled(1920, 1080)),
-                &job,
-                Duration::from_millis(50),
-            );
+            let r = run_with(&rgb, &job, Duration::from_millis(50));
             assert!(r.err().as_deref() == Some("Text detection took too long"));
             assert!(t.elapsed() < Duration::from_secs(1), "timeout not enforced");
             assert!(job.slot().is_none(), "child not reaped");
