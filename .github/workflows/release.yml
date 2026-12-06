@@ -31,6 +31,8 @@ jobs:
           VERSION="$(cargo metadata --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
           [ "v$VERSION" = "$TAG" ] || { echo "tag $TAG does not match Cargo.toml version $VERSION" >&2; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: No dev hooks in the source
+        run: '! grep -rnE "DEVHOOK|SNIPFAST_TEST_" src'
       - name: Build
         run: cargo build --release --locked
       - name: Package tar.gz
