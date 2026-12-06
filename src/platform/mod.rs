@@ -16,12 +16,16 @@ pub enum CaptureError {
     Failed(String),
 }
 
+/// Same rule as winit (WAYLAND_DISPLAY set -> Wayland), so capture and window use the same server.
+pub fn wayland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 pub fn capture_desktop() -> Result<Shot, CaptureError> {
     #[cfg(target_os = "linux")]
     {
-        // Same rule as winit (WAYLAND_DISPLAY set -> Wayland), so capture and window use the same server.
         // On Wayland, x11rb would only see XWayland and return a black image.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if wayland() {
             wayland::capture()
         } else {
             x11::capture()

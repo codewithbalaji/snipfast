@@ -210,18 +210,6 @@ fn run_capture(args: Args) -> ExitCode {
             return ExitCode::from(EXIT_CAPTURE);
         }
     };
-    if shot.monitors.len() > 1 {
-        eprintln!(
-            "snip: warning: {} monitors; only the first one is shown (multi-monitor comes later)",
-            shot.monitors.len()
-        );
-    }
-    let mon = shot.monitors.first().copied().unwrap_or(shot::MonRect {
-        x: 0,
-        y: 0,
-        w: shot.image.width(),
-        h: shot.image.height(),
-    });
 
     // Outside run_native, so a Linux copy keeps being served after the window and App are gone (R1).
     let mut clip = clip::Clip::default();
@@ -230,8 +218,10 @@ fn run_capture(args: Args) -> ExitCode {
         spawn: None,
     };
     let (app, viewport) = if args.mode == Mode::Full {
-        let Some(img) = shot::cut(&shot, &mon, &shot::Selection::Full) else {
-            eprintln!("snip: capture returned an empty monitor area");
+        let img = shot::cut(&shot, &shot::full_rect(&shot), &shot::Selection::Full)
+            .filter(|i| shot::fits(i.width(), i.height()));
+        let Some(img) = img else {
+            eprintln!("snip: capture returned an empty or too large image");
             return ExitCode::from(EXIT_CAPTURE);
         };
         drop(shot); // the whole-desktop image is not needed through the clipboard linger
@@ -240,14 +230,9 @@ fn run_capture(args: Args) -> ExitCode {
             .with_inner_size([900.0, 600.0]);
         (app::App::editor(img, args, &cfg, &mut out, &mut clip), vp)
     } else {
-        let vp = egui::ViewportBuilder::default()
-            .with_title("Snip")
-            .with_decorations(false)
-            .with_monitor(0)
-            .with_window_level(egui::WindowLevel::AlwaysOnTop);
         (
-            app::App::overlay(shot, mon, args, &cfg, &mut out, &mut clip),
-            vp,
+            app::App::overlay(shot, args, &cfg, &mut out, &mut clip),
+            overlay::viewport(0),
         )
     };
     // No persistence: eframe's `persistence` feature is off, so nothing is written.

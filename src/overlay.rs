@@ -1,6 +1,7 @@
-//! Frozen, dimmed overlay: crosshair, floating toolbar, rect / freeform / full selection.
+//! Frozen, dimmed overlay: one borderless fullscreen window per monitor (same state, one `ui` call each),
+//! crosshair, a floating toolbar on monitor 0, rect / freeform / full selection.
 use crate::Mode;
-use crate::shot::{MonRect, Selection, Shot, rect_from_drag};
+use crate::shot::{MAX_TEX, MonRect, Selection, Shot, full_rect, rect_from_drag};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind,
@@ -9,7 +10,12 @@ use eframe::egui::{
 pub enum OverlayResult {
     None,
     Cancel,
-    Done(Selection),
+    /// `mon` = the monitor the selection is relative to; `ppp` = that viewport's scale (for the log line).
+    Done {
+        sel: Selection,
+        mon: MonRect,
+        ppp: f32,
+    },
 }
 
 enum Drag {
@@ -18,26 +24,30 @@ enum Drag {
 }
 
 pub struct OverlayState {
-    tex: Option<egui::TextureHandle>,
-    mon: MonRect,
+    mons: Vec<MonRect>,
+    tex: Vec<Option<egui::TextureHandle>>,
     mode: Mode,
-    drag: Option<Drag>,
+    /// The drag belongs to the viewport (monitor index) it started in.
+    drag: Option<(usize, Drag)>,
+    warned: bool,
 }
 
 impl OverlayState {
-    pub fn new(mon: MonRect, mode: Mode) -> Self {
+    pub fn new(mons: Vec<MonRect>, mode: Mode) -> Self {
         // Full never draws a drag, the toolbar button snips at once; start in Rect.
         let mode = if mode == Mode::Full { Mode::Rect } else { mode };
         OverlayState {
-            tex: None,
-            mon,
+            tex: vec![None; mons.len()],
+            mons,
             mode,
             drag: None,
+            warned: false,
         }
     }
 
-    pub fn mon(&self) -> MonRect {
-        self.mon
+    /// Number of monitors = number of overlay windows.
+    pub fn count(&self) -> usize {
+        self.mons.len()
     }
 
     /// Rect or Free, whichever the toolbar currently has.
@@ -45,9 +55,41 @@ impl OverlayState {
         self.mode
     }
 
-    /// Selection turned out degenerate: stay in the overlay.
+    /// Selection turned out degenerate or too big: stay in the overlay.
     pub fn reset(&mut self) {
         self.drag = None;
+    }
+}
+
+/// Window for monitor `i`: borderless, always on top, fullscreen on that monitor (winit's monitor index).
+/// The root viewport is `viewport(0)`; the others are immediate viewports with this same builder every pass.
+pub fn viewport(i: usize) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("Snip")
+        .with_decorations(false)
+        .with_monitor(i)
+        .with_window_level(egui::WindowLevel::AlwaysOnTop)
+}
+
+/// Does the window's monitor (winit's size in points, times its scale) look like the captured `mon`?
+/// Wayland: only the aspect ratio is compared (the image is in compositor pixels), 1% tolerance.
+/// Elsewhere: both sides within 2 px. An unknown or non-finite size never matches.
+pub fn monitor_matches(
+    size_pt: Option<egui::Vec2>,
+    ppp: f32,
+    mon: &MonRect,
+    wayland: bool,
+) -> bool {
+    let Some(sz) = size_pt else { return false };
+    let (w, h) = (sz.x * ppp, sz.y * ppp);
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && ppp > 0.0) {
+        return false;
+    }
+    if wayland {
+        let (a, b) = (w / h, mon.w as f32 / mon.h as f32);
+        ((a - b) / b).abs() <= 0.01
+    } else {
+        (w - mon.w as f32).abs() <= 2.0 && (h - mon.h as f32).abs() <= 2.0
     }
 }
 
@@ -80,25 +122,58 @@ fn finish(d: Drag, view: Rect, mon: &MonRect) -> Option<Selection> {
     }
 }
 
-pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot) -> OverlayResult {
+/// Frozen slice of monitor `m` as a texture; downscaled (display only) if one side exceeds the GPU limit.
+fn load_slice(ctx: &egui::Context, shot: &Shot, m: &MonRect) -> egui::TextureHandle {
+    let mut slice = image::imageops::crop_imm(&shot.image, m.x, m.y, m.w, m.h).to_image();
+    let big = slice.width().max(slice.height());
+    if big > MAX_TEX {
+        let k = MAX_TEX as f32 / big as f32;
+        let (w, h) = (
+            ((slice.width() as f32 * k) as u32).max(1),
+            ((slice.height() as f32 * k) as u32).max(1),
+        );
+        slice = image::imageops::resize(&slice, w, h, image::imageops::FilterType::Triangle);
+    }
+    let ci = egui::ColorImage::from_rgba_unmultiplied(
+        [slice.width() as _, slice.height() as _],
+        slice.as_raw(),
+    );
+    ctx.load_texture("shot", ci, Default::default())
+}
+
+/// One monitor's overlay window (`i` = winit monitor index, `st.count()` > `i`). Called once per window per pass.
+/// The toolbar lives on monitor 0 only. A monitor whose size does not match the capture (index > 0) shows
+/// only a dark fill: no frozen pixels, no selection, only Esc.
+pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> OverlayResult {
     let ctx = ui.ctx().clone();
     let view = ctx.content_rect();
-    let mon = st.mon;
-    let tex = st
-        .tex
-        .get_or_insert_with(|| {
-            // Upload only the monitor slice (keeps textures small once there are several monitors).
-            let slice =
-                image::imageops::crop_imm(&shot.image, mon.x, mon.y, mon.w, mon.h).to_image();
-            let ci = egui::ColorImage::from_rgba_unmultiplied(
-                [slice.width() as _, slice.height() as _],
-                slice.as_raw(),
-            );
-            ctx.load_texture("shot", ci, Default::default())
-        })
+    let ppp = ctx.pixels_per_point();
+    let mon = st.mons[i];
+    let esc = ctx.input(|inp| inp.key_pressed(Key::Escape));
+    let painter = ctx.layer_painter(egui::LayerId::background());
+
+    let size = ctx.input(|inp| inp.viewport().monitor_size);
+    let matches = monitor_matches(size, ppp, &mon, crate::platform::wayland());
+    if !matches && size.is_some() && !st.warned {
+        st.warned = true;
+        eprintln!("snip: a monitor did not match the captured layout; it is shown dimmed only");
+    }
+    if !matches && i > 0 {
+        painter.rect_filled(view, 0.0, Color32::from_gray(24));
+        if size.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100)); // winit reports it a frame late
+        }
+        return if esc {
+            OverlayResult::Cancel
+        } else {
+            OverlayResult::None
+        };
+    }
+
+    let tex = st.tex[i]
+        .get_or_insert_with(|| load_slice(&ctx, shot, &mon))
         .clone();
 
-    let painter = ctx.layer_painter(egui::LayerId::background());
     let full_uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
     painter.image(tex.id(), view, full_uv, Color32::WHITE);
     painter.rect_filled(view, 0.0, Color32::from_black_alpha(120));
@@ -114,30 +189,34 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot) -> OverlayResul
     let pos = bg.interact_pointer_pos();
     if bg.drag_started() {
         st.drag = pos.map(|p| {
-            if st.mode == Mode::Free {
+            let d = if st.mode == Mode::Free {
                 Drag::Free(vec![p])
             } else {
                 Drag::Rect { a: p, b: p }
-            }
+            };
+            (i, d)
         });
     }
+    let mine = st.drag.as_ref().is_some_and(|(di, _)| *di == i);
     if bg.dragged()
+        && mine
         && let Some(p) = pos
     {
         match &mut st.drag {
-            Some(Drag::Rect { b, .. }) => *b = p,
-            Some(Drag::Free(v)) => push_lasso(v, p),
+            Some((_, Drag::Rect { b, .. })) => *b = p,
+            Some((_, Drag::Free(v))) => push_lasso(v, p),
             None => {}
         }
     }
     if bg.drag_stopped()
-        && let Some(d) = st.drag.take()
+        && mine
+        && let Some((_, d)) = st.drag.take()
         && let Some(sel) = finish(d, view, &mon)
     {
-        result = OverlayResult::Done(sel);
+        result = OverlayResult::Done { sel, mon, ppp };
     }
 
-    match &st.drag {
+    match st.drag.as_ref().filter(|_| mine).map(|(_, d)| d) {
         Some(Drag::Rect { a, b }) => {
             let sel = Rect::from_two_pos(*a, *b).intersect(view);
             let uv = Rect::from_min_max(
@@ -190,26 +269,32 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot) -> OverlayResul
     }
 
     let (mut full, mut close) = (false, false);
-    egui::Area::new(Id::unique(egui::IdSalt::new("toolbar")))
-        .anchor(Align2::CENTER_TOP, [0.0, 16.0])
-        .order(egui::Order::Foreground)
-        .show(&ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut st.mode, Mode::Rect, "Rect");
-                    ui.selectable_value(&mut st.mode, Mode::Free, "Free");
-                    full = ui.button("Full").clicked();
-                    ui.separator();
-                    close = ui.button("Close").clicked();
+    if i == 0 {
+        egui::Area::new(Id::unique(egui::IdSalt::new("toolbar")))
+            .anchor(Align2::CENTER_TOP, [0.0, 16.0])
+            .order(egui::Order::Foreground)
+            .show(&ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut st.mode, Mode::Rect, "Rect");
+                        ui.selectable_value(&mut st.mode, Mode::Free, "Free");
+                        full = ui.button("Full").clicked();
+                        ui.separator();
+                        close = ui.button("Close").clicked();
+                    });
                 });
             });
-        });
+    }
 
-    if close || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if close || esc {
         return OverlayResult::Cancel;
     }
     if full {
-        return OverlayResult::Done(Selection::Full);
+        return OverlayResult::Done {
+            sel: Selection::Full,
+            mon: full_rect(shot),
+            ppp,
+        };
     }
     result
 }
@@ -321,5 +406,55 @@ mod tests {
         let mut big = vec![pos2(0.0, 0.0); 50_000];
         push_lasso(&mut big, pos2(100.0, 100.0));
         assert_eq!(big.len(), 50_000);
+    }
+
+    #[test]
+    fn monitor_matches_x11_within_2_px() {
+        let at =
+            |w: f32, h: f32, ppp: f32| monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, false);
+        assert!(at(1920.0, 1080.0, 1.0));
+        assert!(at(1536.0, 864.0, 1.25));
+        assert!(at(1922.0, 1078.0, 1.0), "off by 2 is fine");
+        assert!(!at(1923.0, 1080.0, 1.0), "off by 3");
+        assert!(!at(1920.0, 1083.0, 1.0));
+        assert!(!at(3840.0, 2160.0, 1.0), "another monitor");
+    }
+
+    #[test]
+    fn monitor_matches_wayland_compares_aspect() {
+        let at =
+            |w: f32, h: f32, ppp: f32| monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, true);
+        assert!(at(1536.0, 864.0, 1.25));
+        assert!(at(1920.0, 1080.0, 2.0), "scale is not compared");
+        assert!(at(1536.0, 865.0, 1.25), "within 1%");
+        assert!(!at(1920.0, 1200.0, 1.0), "16:10 is not 16:9");
+    }
+
+    #[test]
+    fn monitor_matches_unknown_or_bad_size_fails_closed() {
+        for wayland in [false, true] {
+            assert!(!monitor_matches(None, 1.0, &MON, wayland));
+            let bad = [
+                egui::vec2(0.0, 0.0),
+                egui::vec2(f32::NAN, 1080.0),
+                egui::vec2(-1920.0, 1080.0),
+            ];
+            for sz in bad {
+                assert!(!monitor_matches(Some(sz), 1.0, &MON, wayland));
+            }
+            assert!(!monitor_matches(
+                Some(egui::vec2(1920.0, 1080.0)),
+                0.0,
+                &MON,
+                wayland
+            ));
+        }
+    }
+
+    #[test]
+    fn new_starts_full_as_rect() {
+        let st = OverlayState::new(vec![MON, MON], Mode::Full);
+        assert_eq!((st.mode(), st.count()), (Mode::Rect, 2));
+        assert_eq!(OverlayState::new(vec![MON], Mode::Free).mode(), Mode::Free);
     }
 }

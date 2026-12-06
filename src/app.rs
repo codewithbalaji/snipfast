@@ -1,11 +1,12 @@
 //! One root viewport, two stages: the frozen overlay, then (same window, morphed) the editor.
 use crate::Args;
+use crate::Mode;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::editor::{self, EditorAction, EditorState};
 use crate::home::{self, HomeState};
 use crate::overlay::{self, OverlayResult, OverlayState};
-use crate::shot::{MonRect, Shot, cut};
+use crate::shot::{MonRect, Selection, Shot, cut, fits};
 use eframe::egui::{self, ViewportCommand as VC};
 use std::time::{Duration, Instant};
 
@@ -53,7 +54,6 @@ enum Stage {
 impl<'a> App<'a> {
     pub fn overlay(
         shot: Shot,
-        mon: MonRect,
         args: Args,
         cfg: &'a Config,
         out: &'a mut Outcome,
@@ -61,7 +61,7 @@ impl<'a> App<'a> {
     ) -> Self {
         App {
             stage: Stage::Overlay {
-                st: OverlayState::new(mon, args.mode),
+                st: OverlayState::new(shot.monitors.clone(), args.mode),
                 shot,
             },
             cfg,
@@ -126,6 +126,30 @@ fn selection_line(w: u32, h: u32, ppp: f32) -> String {
     )
 }
 
+/// What the app does with one pass's overlay result (all viewports collapsed to one).
+enum Act {
+    None,
+    Close,
+    Handoff(Vec<String>),
+    Cut {
+        sel: Selection,
+        mon: MonRect,
+        ppp: f32,
+    },
+}
+
+/// While a handoff is pending nothing counts, whichever viewport it came from. Esc with `--return` goes back
+/// to the main window with the toolbar's current mode.
+fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32) -> Act {
+    match r {
+        _ if handing_off => Act::None,
+        OverlayResult::None => Act::None,
+        OverlayResult::Cancel if ret => Act::Handoff(crate::child_args(false, mode, delay)),
+        OverlayResult::Cancel => Act::Close,
+        OverlayResult::Done { sel, mon, ppp } => Act::Cut { sel, mon, ppp },
+    }
+}
+
 /// Overlay -> editor change of the same root viewport (order proven by the spike).
 fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
     for c in [
@@ -181,39 +205,58 @@ impl eframe::App for App<'_> {
                 }
                 None
             }
-            Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
-                OverlayResult::Cancel if !handing_off => {
-                    if args.ret {
-                        // Esc after New: back to the main window, with the mode the toolbar has now (exit stays 1).
-                        start = Some(crate::child_args(false, st.mode(), args.delay));
-                    } else {
+            Stage::Overlay { st, shot } => {
+                // Root window = monitor 0; the others are immediate viewports shown every pass (else egui closes them).
+                let mut res = overlay::ui(st, ui, shot, 0);
+                for i in 1..st.count() {
+                    let id = egui::ViewportId::from_hash_of(("snip-mon", i));
+                    let r = ctx.show_viewport_immediate(id, overlay::viewport(i), |ui, _| {
+                        if handing_off {
+                            ui.disable();
+                        }
+                        if ui.input(|inp| inp.viewport().close_requested()) {
+                            // Alt+F4 on another monitor ends the snip like Close does.
+                            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, VC::Close);
+                        }
+                        overlay::ui(st, ui, shot, i)
+                    });
+                    if matches!(res, OverlayResult::None) {
+                        res = r;
+                    }
+                }
+                match route(res, handing_off, args.ret, st.mode(), args.delay) {
+                    Act::None => None,
+                    Act::Close => {
                         ctx.send_viewport_cmd(VC::Close);
+                        None
                     }
-                    None
-                }
-                OverlayResult::None | OverlayResult::Cancel | OverlayResult::Done(_)
-                    if handing_off =>
-                {
-                    None
-                }
-                OverlayResult::None | OverlayResult::Cancel => None,
-                OverlayResult::Done(sel) => {
-                    let img = cut(shot, &st.mon(), &sel);
-                    if img.is_none() {
-                        st.reset(); // degenerate selection: stay in the overlay
+                    Act::Handoff(a) => {
+                        start = Some(a);
+                        None
                     }
-                    img.map(|i| (i, st.mode()))
+                    Act::Cut { sel, mon, ppp } => {
+                        let img = cut(shot, &mon, &sel).filter(|i| {
+                            let ok = fits(i.width(), i.height());
+                            if !ok {
+                                eprintln!(
+                                    "snip: selection larger than 8192 px; pick a smaller area"
+                                );
+                            }
+                            ok
+                        });
+                        if img.is_none() {
+                            st.reset(); // degenerate or too big: stay in the overlay
+                        }
+                        img.map(|i| (i, st.mode(), ppp))
+                    }
                 }
-            },
+            }
         };
         if let Some(args) = start {
             self.start_handoff(frame, args);
         }
-        if let Some((img, mode)) = next {
-            eprintln!(
-                "{}",
-                selection_line(img.width(), img.height(), ctx.pixels_per_point())
-            );
+        if let Some((img, mode, ppp)) = next {
+            eprintln!("{}", selection_line(img.width(), img.height(), ppp));
             self.out.exit = 0;
             let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
             morph_to_editor(&ctx, &mut st);
@@ -252,5 +295,41 @@ mod tests {
             selection_line(101, 50, 1.0),
             "snip: selection 101x50 pt -> 101x50 px"
         );
+    }
+
+    fn done() -> OverlayResult {
+        OverlayResult::Done {
+            sel: Selection::Full,
+            mon: MonRect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 10,
+            },
+            ppp: 1.0,
+        }
+    }
+
+    #[test]
+    fn route_truth_table() {
+        let r = |res, hand, ret| route(res, hand, ret, Mode::Free, 3);
+        // Handoff pending: every result is ignored, whichever viewport sent it.
+        for ret in [false, true] {
+            assert!(matches!(r(done(), true, ret), Act::None));
+            assert!(matches!(r(OverlayResult::Cancel, true, ret), Act::None));
+            assert!(matches!(r(OverlayResult::None, true, ret), Act::None));
+        }
+        assert!(matches!(r(OverlayResult::None, false, true), Act::None));
+        assert!(matches!(r(OverlayResult::Cancel, false, false), Act::Close));
+        let Act::Handoff(a) = r(OverlayResult::Cancel, false, true) else {
+            panic!("no handoff")
+        };
+        assert_eq!(
+            a,
+            crate::child_args(false, Mode::Free, 3),
+            "main window, toolbar mode"
+        );
+        assert!(matches!(r(done(), false, false), Act::Cut { .. }));
+        assert!(matches!(r(done(), false, true), Act::Cut { .. }));
     }
 }
