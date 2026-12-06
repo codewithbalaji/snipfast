@@ -121,6 +121,10 @@ fn line_at(lines: &[ocr::Line], px: [f32; 2]) -> Option<usize> {
     })
 }
 
+fn lines_word(n: usize) -> String {
+    format!("{n} line{}", if n == 1 { "" } else { "s" })
+}
+
 /// A text copy replaced the image on the clipboard, so the snip no longer counts as copied (closing asks again).
 fn after_text_copy(copied: &mut Option<(u64, bool)>, res: &Result<(), String>) {
     if res.is_ok() {
@@ -353,7 +357,7 @@ impl EditorState {
             Some((c, r)) if *c == self.doc.crop() => Some(match r {
                 Err(e) => e.clone(),
                 Ok(l) if l.is_empty() => "No text found".into(),
-                Ok(l) => format!("Found {} lines", l.len()),
+                Ok(l) => format!("Found {}", lines_word(l.len())),
             }),
             _ => None,
         }
@@ -856,7 +860,12 @@ pub fn ui(
                     .clicked()
                     && let Some((text, n)) = all
                 {
-                    st.copy_text(clip, cfg, text, format!("Copied all text ({n} lines)"));
+                    st.copy_text(
+                        clip,
+                        cfg,
+                        text,
+                        format!("Copied all text ({})", lines_word(n)),
+                    );
                 }
             }
             ui.separator();
@@ -1367,6 +1376,14 @@ mod tests {
         assert!(!start_due(true, None, a, true), "one run at a time");
         assert!(!start_due(false, None, a, false), "only in the Text tool");
         assert!(start_due(true, None, None, false));
+    }
+
+    #[test]
+    fn lines_word_pluralises() {
+        assert_eq!(
+            (lines_word(1), lines_word(2)),
+            ("1 line".into(), "2 lines".into())
+        );
     }
 
     #[test]
