@@ -890,6 +890,8 @@ pub struct RecState {
     audio: Audio,
     /// From the config read at start: draw the mouse cursor. Not changed from the bar.
     cursor: bool,
+    /// The answer to "can this desktop hide the cursor?", asked once when the bar opens with the cursor off.
+    probe: Option<mpsc::Receiver<Result<(), String>>>,
     collapsed: bool,
     win: recbar::Win,
 }
@@ -906,10 +908,24 @@ impl RecState {
             geo,
             audio: Audio::default(),
             cursor,
+            probe: None,
             // A whole monitor has no room outside the video: the bar is a pill there from the start of the recording.
             collapsed: false,
             win: recbar::Win::default(),
         }
+    }
+
+    /// Wayland with the cursor off: ask the portal now (on a thread), so a desktop that cannot hide the cursor is
+    /// refused in the bar before Start and the save dialog. `launch` checks again. Never called by tests (no bus).
+    pub fn probe_cursor(&mut self) {
+        if self.cursor || !matches!(Source::for_session(), Source::Wayland { .. }) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(crate::platform::check_cursor_hidden().map_err(capture_msg));
+        });
+        self.probe = Some(rx);
     }
 
     /// 0 saved, 3 failed, 1 anything else (cancelled before a recording ended).
@@ -928,6 +944,25 @@ impl RecState {
             Step::Finishing { .. } | Step::Done(_) => Vec::new(),
             _ => recbar::border_strips(&self.geo),
         }
+    }
+}
+
+/// Takes the cursor probe's answer once: a refusal ends an Armed bar with that message. True while still waiting.
+fn poll_probe(step: &mut Step, probe: &mut Option<mpsc::Receiver<Result<(), String>>>) -> bool {
+    let Some(rx) = probe else { return false };
+    match rx.try_recv() {
+        Ok(Err(msg)) => {
+            *probe = None;
+            if matches!(step, Step::Armed) {
+                *step = Step::Done(Err(msg));
+            }
+            false
+        }
+        Ok(Ok(())) | Err(mpsc::TryRecvError::Disconnected) => {
+            *probe = None;
+            false
+        }
+        Err(mpsc::TryRecvError::Empty) => true,
     }
 }
 
@@ -1001,9 +1036,13 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
         geo,
         audio,
         cursor,
+        probe,
         collapsed,
         win,
     } = st;
+    if poll_probe(step, probe) {
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
     let recording = matches!(step, Step::Rec(_) | Step::Finishing { .. });
     if recording && ui.input(|i| i.viewport().minimized) == Some(true) {
         ctx.send_viewport_cmd(VC::Minimized(false)); // the bar is the visible indicator
@@ -1871,6 +1910,25 @@ mod tests {
                 .join(" ");
             assert_eq!(line.contains("show-pointer=true"), cursor, "{line}");
         }
+    }
+
+    #[test]
+    fn a_cursor_refusal_ends_the_armed_bar_before_start() {
+        let (tx, rx) = mpsc::channel();
+        let (mut step, mut probe) = (Step::Armed, Some(rx));
+        assert!(poll_probe(&mut step, &mut probe), "still waiting");
+        assert!(matches!(step, Step::Armed));
+        tx.send(Err("This desktop cannot hide the mouse cursor.".into()))
+            .unwrap();
+        assert!(!poll_probe(&mut step, &mut probe));
+        assert!(probe.is_none());
+        assert!(matches!(&step, Step::Done(Err(m)) if m.contains("cannot hide")));
+        // ok answer: nothing changes
+        let (tx, rx) = mpsc::channel();
+        let (mut step, mut probe) = (Step::Armed, Some(rx));
+        tx.send(Ok(())).unwrap();
+        poll_probe(&mut step, &mut probe);
+        assert!(matches!(step, Step::Armed) && probe.is_none());
     }
 
     #[test]

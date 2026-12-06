@@ -378,10 +378,9 @@ impl eframe::App for App<'_> {
             // Free the desktop image and the overlay textures first (the bar needs neither).
             self.stage = Stage::Home(HomeState::new(args.mode, args.delay, Vec::new()));
             morph_to_bar(&ctx);
-            self.stage = Stage::Record(Box::new(crate::record::RecState::new(
-                geo,
-                self.cfg.record_cursor,
-            )));
+            let mut bar = crate::record::RecState::new(geo, self.cfg.record_cursor);
+            bar.probe_cursor();
+            self.stage = Stage::Record(Box::new(bar));
         }
         if let Some((img, mode, ppp)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));

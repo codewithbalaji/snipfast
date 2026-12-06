@@ -171,6 +171,27 @@ fn cursor_mode(show: bool, available: CursorMode) -> Option<CursorMode> {
     }
 }
 
+/// Asked when the recording bar opens with the cursor off: does the desktop offer a hidden cursor? Ok when it does, and
+/// when the portal cannot be asked at all (the real start then reports that). The same refusal as `screencast`.
+pub fn check_cursor_hidden() -> Result<(), CaptureError> {
+    pollster::block_on(async {
+        let Ok(conn) = zbus::Connection::session().await else {
+            return Ok(());
+        };
+        let r = match Screencast::with_connection(conn.clone()).await {
+            Ok(proxy) => cursor_mode(
+                false,
+                proxy.available_cursor_modes().await.unwrap_or_default(),
+            )
+            .map(|_| ())
+            .ok_or_else(|| CaptureError::Failed(NO_HIDE_CURSOR.into())),
+            Err(_) => Ok(()),
+        };
+        let _ = conn.close().await;
+        r
+    })
+}
+
 /// ScreenCast on its own session-bus connection: one monitor, cursor embedded or hidden (`cursor`), grant remembered
 /// (ExplicitlyRevoked).
 /// The restore token is used and stored only when `register_host_app` worked (without an app id GNOME asks every

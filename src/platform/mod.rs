@@ -10,7 +10,7 @@ mod windows;
 mod x11;
 
 #[cfg(target_os = "linux")]
-pub use wayland::{Cast, screencast};
+pub use wayland::{Cast, check_cursor_hidden, screencast};
 #[cfg(target_os = "linux")]
 pub use x11::monitors as x11_monitors;
 
