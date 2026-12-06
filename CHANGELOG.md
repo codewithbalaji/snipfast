@@ -1,10 +1,12 @@
 # Changelog
 
-All notable changes to SnipFast are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/) once it has a first release.
+All notable changes to SnipFast are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-First public state of the project. Nothing is released yet.
+## [0.1.0] - 2026-12-06
+
+First public release.
 
 ### Added
 
@@ -32,3 +34,6 @@ These milestones were development steps before the first release, moved here fro
 - **Milestone 5:** the editor Text tool (OCR with tesseract, Linux).
 - **Milestone 4:** `--daemon` with tray icon and global hotkey (Linux).
 - **Milestones 1 to 3:** the main window, rectangle, window, freeform and full-desktop snips, the overlay over all monitors, and the annotation editor with Copy and Save.
+
+[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/codewithbalaji/snipfast/releases/tag/v0.1.0
