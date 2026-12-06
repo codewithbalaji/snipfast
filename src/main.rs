@@ -1,6 +1,8 @@
 mod app;
 mod clip;
 mod config;
+#[cfg(target_os = "linux")]
+mod daemon;
 mod editor;
 mod export;
 mod home;
@@ -19,7 +21,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snip [--mode rect|window|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full] [--delay 0..30]\n       snip --help | --version";
+const USAGE: &str = "usage: snip [--mode rect|window|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full] [--delay 0..30]\n       snip --daemon                                                       tray and global hotkey (Linux)\n       snip --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,6 +56,8 @@ pub struct Args {
 pub enum Cmd {
     Home(Args),
     Capture(Args),
+    /// `--daemon`: resident process with a tray icon and a global hotkey (Linux).
+    Daemon,
     Help,
     Version,
 }
@@ -65,10 +69,12 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
         delay: 0,
         ret: false,
     };
-    let mut capture = false;
+    let (mut capture, mut daemon, mut n) = (false, false, 0);
     while let Some(arg) = args.next() {
+        n += 1;
         match arg.as_str() {
             "--capture" => capture = true,
+            "--daemon" => daemon = true,
             "--return" => a.ret = true,
             "--help" | "-h" => return Ok(Cmd::Help),
             "--version" | "-V" => return Ok(Cmd::Version),
@@ -98,6 +104,13 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
             }
             _ => return Err(format!("unknown argument '{arg}'")),
         }
+    }
+    if daemon {
+        return if n == 1 {
+            Ok(Cmd::Daemon)
+        } else {
+            Err("--daemon takes no other arguments".into())
+        };
     }
     match (capture, a.ret) {
         (false, true) => Err("--return requires --capture".into()),
@@ -132,19 +145,40 @@ pub fn child_args(capture: bool, mode: Mode, delay: u32) -> Vec<String> {
     }
 }
 
+/// Args for a snip the daemon starts: no `--return` (nothing to return to), no delay. Only fixed strings (S12).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn daemon_args(mode: Mode) -> Vec<String> {
+    ["--capture", "--mode", mode.as_str()]
+        .map(String::from)
+        .to_vec()
+}
+
 /// What to do with both token variables in a child: `Some` = set, `None` = remove (so a stale one is never inherited).
 pub fn child_env(token: Option<&str>) -> [(&'static str, Option<String>); 2] {
     ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].map(|k| (k, token.map(String::from)))
 }
 
-/// Start `snip <args>` as a detached child. Error text has the io error and the exe path only, never the token.
+/// Start `snip <args>` as a detached child of this process.
 fn spawn_self(s: app::Spawn) -> Result<(), String> {
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not find the snip binary: {e}"))?;
+    spawn_exe(&exe, s, None)
+}
+
+/// Start `exe <args>` as a detached child in its own process group (a Ctrl+C or hang-up aimed at the parent does not
+/// reach it). Error text has the io error and the exe path only, never the token.
+/// `daemon = Some(live)`: the caller is the daemon. The child then gets stdin null and cwd `/`, and `live` counts the
+/// children that have not exited yet (incremented here, decremented by the reaper thread).
+pub fn spawn_exe(
+    exe: &std::path::Path,
+    s: app::Spawn,
+    daemon: Option<&std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
     if !exe.is_file() {
         return Err(format!("The snip binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
     }
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = std::process::Command::new(exe);
     cmd.args(&s.args);
     for (k, v) in child_env(s.token.as_deref()) {
         match v {
@@ -152,11 +186,23 @@ fn spawn_self(s: app::Spawn) -> Result<(), String> {
             None => cmd.env_remove(k),
         };
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    if daemon.is_some() {
+        cmd.stdin(std::process::Stdio::null()).current_dir("/");
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    let live = daemon.cloned();
+    if let Some(l) = &live {
+        l.fetch_add(1, SeqCst);
+    }
     std::thread::spawn(move || {
         let _ = child.wait(); // reaps the child while this process lingers for the clipboard
+        if let Some(l) = live {
+            l.fetch_sub(1, SeqCst);
+        }
     });
     Ok(())
 }
@@ -350,6 +396,13 @@ fn main() -> ExitCode {
         }
         Ok(Cmd::Home(args)) => run_home(args),
         Ok(Cmd::Capture(args)) => run_capture(args),
+        #[cfg(target_os = "linux")]
+        Ok(Cmd::Daemon) => daemon::run(),
+        #[cfg(not(target_os = "linux"))]
+        Ok(Cmd::Daemon) => {
+            eprintln!("snip: the daemon is not available on Windows yet");
+            ExitCode::from(EXIT_USAGE)
+        }
     }
 }
 
@@ -449,6 +502,53 @@ mod args_tests {
         assert!(set.iter().all(|(_, v)| v.as_deref() == Some("t0k")));
         let names: Vec<_> = set.iter().map(|(k, _)| *k).collect();
         assert_eq!(names, ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]);
+    }
+
+    #[test]
+    fn args_daemon_only_alone() {
+        assert_eq!(p("--daemon"), Ok(Cmd::Daemon));
+        for bad in [
+            "--daemon --capture",
+            "--capture --daemon",
+            "--daemon --mode full",
+            "--daemon --return",
+            "--mode full --daemon",
+            "--daemon --daemon",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn daemon_args_parse_as_capture_without_return() {
+        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
+            assert_eq!(parse_args(daemon_args(m).into_iter()), cap(m, 0));
+            assert_eq!(daemon_args(m), ["--capture", "--mode", m.as_str()]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_exe_counts_live_children() {
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering::SeqCst};
+        let live = Arc::new(AtomicUsize::new(0));
+        let s = app::Spawn {
+            args: vec!["0.5".into()],
+            token: None,
+        };
+        spawn_exe(std::path::Path::new("/bin/sleep"), s, Some(&live)).unwrap();
+        assert_eq!(live.load(SeqCst), 1);
+        let t = std::time::Instant::now();
+        while live.load(SeqCst) != 0 {
+            assert!(t.elapsed().as_secs() < 3, "reaper did not decrement");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let gone = app::Spawn {
+            args: vec![],
+            token: None,
+        };
+        assert!(spawn_exe(std::path::Path::new("/nonexistent/snip"), gone, Some(&live)).is_err());
+        assert_eq!(live.load(SeqCst), 0);
     }
 
     #[test]
