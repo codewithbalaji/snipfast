@@ -11,6 +11,9 @@ mod x11;
 
 #[cfg(target_os = "linux")]
 pub use wayland::{Cast, screencast};
+#[cfg(target_os = "linux")]
+#[allow(unused_imports)] // WIRED-IN-RECORDER-COMMIT
+pub use x11::monitors as x11_monitors;
 
 pub enum CaptureError {
     #[cfg_attr(windows, allow(dead_code))] // only the Linux portal can report a cancel

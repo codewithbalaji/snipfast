@@ -5,6 +5,7 @@ use crate::shot::{MonRect, Shot};
 use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
 use ashpd::desktop::{PersistMode, ResponseError, Session, screenshot::Screenshot};
 use ashpd::{Error, PortalError, zbus};
+use futures_util::StreamExt;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::reexports::client::protocol::wl_output::WlOutput;
 use sctk::reexports::client::{Connection, QueueHandle, globals::registry_queue_init};
@@ -13,7 +14,10 @@ use smithay_client_toolkit as sctk;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::daemon::APP_ID;
 
@@ -77,97 +81,184 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     })
 }
 
-/// A running ScreenCast session (M6). Dropping it closes its own D-Bus connection, which ends the portal session and
-/// GNOME's indicator, so the owner drops it only after the recorder child has exited. No `Debug`: the token is a secret.
+const NO_WATCH: &str = "Sound needs the desktop to report when sharing stops, and that failed; try again without sound";
+
+/// The portal's `Session.Closed` signal (GNOME's top-bar stop, or the user revoking) on one private connection, which
+/// carries only this session. The stream is made before `Start`, so an early close is queued, not lost. It holds its
+/// own clone of the connection: only `Connection::close` (not a drop) ends the stream, and so the thread.
+struct Watch {
+    closed: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Watch {
+    async fn new(conn: &zbus::Connection) -> Result<Self, zbus::Error> {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.portal.Session")
+            .member("Closed")
+            .build()?;
+        let mut stream = zbus::MessageStream::for_match_rule(rule, conn, None).await?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = closed.clone();
+        let thread = thread::spawn(move || {
+            if pollster::block_on(stream.next()).is_some_and(|m| m.is_ok()) {
+                flag.store(true, SeqCst);
+            }
+        });
+        Ok(Self { closed, thread })
+    }
+
+    /// Waits (bounded) for the thread; it ends once the connection is closed.
+    fn join(self) -> bool {
+        let start = Instant::now();
+        while !self.thread.is_finished() && start.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let done = self.thread.is_finished();
+        if done {
+            let _ = self.thread.join();
+        }
+        done
+    }
+}
+
+/// A running ScreenCast session (M6). Dropping it closes its own D-Bus connection (the connection itself, not one
+/// reference to it), which ends the portal session and GNOME's indicator, so the owner drops it only after the
+/// recorder child has exited. No `Debug`: the token is a secret.
 pub struct Cast {
-    _conn: zbus::Connection,
+    conn: zbus::Connection,
     _proxy: Screencast,
     _session: Session<Screencast>,
+    watch: Option<Watch>,
+    /// Set when the portal reports the session closed (GNOME's stop). The video branch then ends by itself, but a
+    /// running audio branch would not: the recorder must stop the child.
+    #[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+    pub closed: Arc<AtomicBool>,
     /// The PipeWire remote for the child's stdin. `take()` it for the spawn.
     pub fd: Option<OwnedFd>,
     pub node: u32,
     /// The stream's size in compositor-logical px (not the physical frame size).
     pub size: (i32, i32),
+    /// The stream's position in compositor-logical px, if the portal reports it.
+    #[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+    pub pos: Option<(i32, i32)>,
     /// Restore token for the next recording; None when the host app could not be registered (no stable app id).
     pub token: Option<String>,
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        let _ = pollster::block_on(self.conn.clone().close());
+        if let Some(w) = self.watch.take() {
+            w.join();
+        }
+    }
 }
 
 /// ScreenCast on its own session-bus connection: one monitor, cursor embedded, grant remembered (ExplicitlyRevoked).
 /// The restore token is used and stored only when `register_host_app` worked (without an app id GNOME asks every
 /// time, spike). The PipeWire fd is returned as a CLOEXEC copy; the portal's original is closed at once.
-pub fn screencast(token: Option<&str>) -> Result<Cast, CaptureError> {
+/// `need_closed`: the caller records audio, so failing to watch for `Closed` is an error (fail closed).
+pub fn screencast(token: Option<&str>, need_closed: bool) -> Result<Cast, CaptureError> {
     pollster::block_on(async {
         let conn = zbus::Connection::session()
             .await
             .map_err(|e| map_cast(e.into()))?;
-        let registered = match APP_ID.parse() {
-            Ok(id) => ashpd::register_host_app_with_connection(conn.clone(), id)
-                .await
-                .is_ok(),
-            Err(_) => false,
-        };
-        let token = token.filter(|_| registered);
-        let proxy = Screencast::with_connection(conn.clone())
+        let r = cast_on(&conn, token, need_closed).await;
+        if r.is_err() {
+            // No Cast will own the connection: close it so no portal session or watch thread is left behind.
+            let _ = conn.clone().close().await;
+        }
+        r
+    })
+}
+
+async fn cast_on(
+    conn: &zbus::Connection,
+    token: Option<&str>,
+    need_closed: bool,
+) -> Result<Cast, CaptureError> {
+    let registered = match APP_ID.parse() {
+        Ok(id) => ashpd::register_host_app_with_connection(conn.clone(), id)
             .await
-            .map_err(map_cast)?;
-        let session = proxy
-            .create_session(Default::default())
-            .await
-            .map_err(map_cast)?;
-        proxy
-            .select_sources(
-                &session,
-                SelectSourcesOptions::default()
-                    .set_sources(SourceType::MONITOR)
-                    .set_multiple(false)
-                    .set_cursor_mode(CursorMode::EMBEDDED)
-                    .set_persist_mode(if registered {
-                        PersistMode::ExplicitlyRevoked
-                    } else {
-                        PersistMode::DoNot
-                    })
-                    .set_restore_token(token),
-            )
-            .await
-            .and_then(|r| r.response())
-            .map_err(map_cast)?;
-        let streams = proxy
-            .start(&session, None, Default::default())
-            .await
-            .and_then(|r| r.response())
-            .map_err(map_cast)?;
-        let [stream] = streams.streams() else {
-            return Err(CaptureError::Failed(
-                "Share exactly one screen, then try again".into(),
-            ));
-        };
-        let size = stream.size().ok_or_else(|| {
-            CaptureError::Failed("The desktop portal did not report the screen size".into())
-        })?;
-        let (node, token) = (
-            stream.pipe_wire_node_id(),
-            streams
-                .restore_token()
-                .filter(|_| registered)
-                .map(str::to_string),
-        );
-        let remote = proxy
-            .open_pipe_wire_remote(&session, Default::default())
-            .await
-            .map_err(map_cast)?;
-        let fd = remote
-            .try_clone()
-            .map_err(|e| CaptureError::Failed(format!("Screen recording failed: {e}")))?;
-        drop(remote);
-        Ok(Cast {
-            _conn: conn,
-            _proxy: proxy,
-            _session: session,
-            fd: Some(fd),
-            node,
-            size,
-            token,
-        })
+            .is_ok(),
+        Err(_) => false,
+    };
+    let token = token.filter(|_| registered);
+    let proxy = Screencast::with_connection(conn.clone())
+        .await
+        .map_err(map_cast)?;
+    let session = proxy
+        .create_session(Default::default())
+        .await
+        .map_err(map_cast)?;
+    // Before Start: a Closed that arrives early is queued.
+    let watch = match Watch::new(conn).await {
+        Ok(w) => Some(w),
+        Err(_) if need_closed => return Err(CaptureError::Failed(NO_WATCH.into())),
+        Err(_) => None,
+    };
+    let closed = watch
+        .as_ref()
+        .map_or_else(|| Arc::new(AtomicBool::new(false)), |w| w.closed.clone());
+    proxy
+        .select_sources(
+            &session,
+            SelectSourcesOptions::default()
+                .set_sources(SourceType::MONITOR)
+                .set_multiple(false)
+                .set_cursor_mode(CursorMode::EMBEDDED)
+                .set_persist_mode(if registered {
+                    PersistMode::ExplicitlyRevoked
+                } else {
+                    PersistMode::DoNot
+                })
+                .set_restore_token(token),
+        )
+        .await
+        .and_then(|r| r.response())
+        .map_err(map_cast)?;
+    let streams = proxy
+        .start(&session, None, Default::default())
+        .await
+        .and_then(|r| r.response())
+        .map_err(map_cast)?;
+    let [stream] = streams.streams() else {
+        return Err(CaptureError::Failed(
+            "Share exactly one screen, then try again".into(),
+        ));
+    };
+    let size = stream.size().ok_or_else(|| {
+        CaptureError::Failed("The desktop portal did not report the screen size".into())
+    })?;
+    let (node, pos, token) = (
+        stream.pipe_wire_node_id(),
+        stream.position(),
+        streams
+            .restore_token()
+            .filter(|_| registered)
+            .map(str::to_string),
+    );
+    let remote = proxy
+        .open_pipe_wire_remote(&session, Default::default())
+        .await
+        .map_err(map_cast)?;
+    let fd = remote
+        .try_clone()
+        .map_err(|e| CaptureError::Failed(format!("Screen recording failed: {e}")))?;
+    drop(remote);
+    Ok(Cast {
+        conn: conn.clone(),
+        _proxy: proxy,
+        _session: session,
+        watch,
+        closed,
+        fd: Some(fd),
+        node,
+        size,
+        pos,
+        token,
     })
 }
 
@@ -359,6 +450,55 @@ fn should_delete(meta: &std::fs::Metadata, started: SystemTime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Private session-bus connections only, never the portal. None (a skipped test) without a session bus.
+    fn bus() -> Option<zbus::Connection> {
+        let c = pollster::block_on(zbus::Connection::session()).ok();
+        if c.is_none() {
+            eprintln!("skipped: no session bus");
+        }
+        c
+    }
+
+    #[test]
+    fn closed_watch_sees_a_unicast_closed() {
+        let (Some(conn), Some(other)) = (bus(), bus()) else {
+            return;
+        };
+        let w = pollster::block_on(Watch::new(&conn)).unwrap();
+        assert!(!w.closed.load(SeqCst));
+        // What the portal sends: a signal addressed to the session owner's connection.
+        let to = conn.unique_name().unwrap().to_string();
+        pollster::block_on(other.emit_signal(
+            Some(to.as_str()),
+            "/org/freedesktop/portal/desktop/session/test/watch",
+            "org.freedesktop.portal.Session",
+            "Closed",
+            &(),
+        ))
+        .unwrap();
+        let t = Instant::now();
+        while !w.closed.load(SeqCst) && t.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(w.closed.load(SeqCst), "Closed not seen");
+        pollster::block_on(conn.close()).unwrap();
+        assert!(w.join());
+        pollster::block_on(other.close()).unwrap();
+    }
+
+    #[test]
+    fn closing_the_connection_ends_the_watch_thread() {
+        let Some(conn) = bus() else { return };
+        let w = pollster::block_on(Watch::new(&conn)).unwrap();
+        let closed = w.closed.clone();
+        thread::sleep(Duration::from_millis(100)); // the thread is parked on the stream
+        assert!(!w.thread.is_finished(), "ended without a signal");
+        // The stream holds its own connection clone, so only close() ends it, not dropping our handle.
+        pollster::block_on(conn.clone().close()).unwrap();
+        assert!(w.join(), "watch thread outlived the closed connection");
+        assert!(!closed.load(SeqCst), "no Closed signal was sent");
+    }
 
     #[test]
     fn map_error_cancel_denied_and_no_portal() {

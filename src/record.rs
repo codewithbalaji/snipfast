@@ -687,7 +687,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     if matches!(job.src, Source::Wayland { .. }) {
         let tp = env_token_path(0); // TODO(next commit): the monitor index
         let token = tp.as_deref().and_then(read_token);
-        let c = crate::platform::screencast(token.as_deref()).map_err(|e| match e {
+        let c = crate::platform::screencast(token.as_deref(), false).map_err(|e| match e {
             crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
             crate::platform::CaptureError::Failed(m) => m,
         })?;

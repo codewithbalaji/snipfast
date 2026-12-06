@@ -55,19 +55,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
     let image = bgrx_to_rgba(reply.data, w as u32, h as u32)
         .ok_or_else(|| fail("X11 returned an image of unexpected size"))?;
 
-    // winit's monitor order (CRTC walk); any failure -> one rect for the whole root.
-    let mut monitors = query_crtcs(&conn, screen.root)
-        .map(|c| crtc_rects(&c, (w, h)))
-        .unwrap_or_default();
-    if monitors.is_empty() {
-        eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
-        monitors.push(MonRect {
-            x: 0,
-            y: 0,
-            w: w as u32,
-            h: h as u32,
-        });
-    }
+    let monitors = monitor_rects(&conn, screen.root, (w, h));
     let windows = Some(list_windows(&conn, screen.root, (w as u32, h as u32)));
     Ok(Shot {
         image,
@@ -75,6 +63,41 @@ pub fn capture() -> Result<Shot, CaptureError> {
         logical: None,
         windows,
     })
+}
+
+/// winit's monitor order (CRTC walk); any failure -> one rect for the whole root.
+fn monitor_rects(conn: &impl Connection, root: Window, size: (u16, u16)) -> Vec<MonRect> {
+    let mut monitors = query_crtcs(conn, root)
+        .map(|c| crtc_rects(&c, size))
+        .unwrap_or_default();
+    if monitors.is_empty() {
+        eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
+        monitors.push(MonRect {
+            x: 0,
+            y: 0,
+            w: u32::from(size.0),
+            h: u32::from(size.1),
+        });
+    }
+    monitors
+}
+
+/// The monitors in X px (RandR, winit's order), without grabbing the screen: the video overlay and the recorder use
+/// them. On a Wayland session this is XWayland's view.
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+pub fn monitors() -> Result<Vec<MonRect>, CaptureError> {
+    let (conn, screen_num) = x11rb::connect(None).map_err(|e| {
+        fail(format!(
+            "Cannot open X display ({}): {e}",
+            std::env::var("DISPLAY").unwrap_or_default()
+        ))
+    })?;
+    let screen = &conn.setup().roots[screen_num];
+    Ok(monitor_rects(
+        &conn,
+        screen.root,
+        (screen.width_in_pixels, screen.height_in_pixels),
+    ))
 }
 
 /// (x, y, w, h, number of outputs, output info readable) of one CRTC.
@@ -348,6 +371,16 @@ pub fn bgrx_to_rgba(mut data: Vec<u8>, w: u32, h: u32) -> Option<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitors_lists_real_rects_or_skips() {
+        if x11rb::connect(None).is_err() {
+            eprintln!("skipped: no X display");
+            return;
+        }
+        let m = monitors().ok().expect("monitors");
+        assert!(!m.is_empty() && m.iter().all(|r| r.w > 0 && r.h > 0));
+    }
 
     #[test]
     fn converts_bgrx_and_forces_opaque() {
