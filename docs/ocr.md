@@ -14,7 +14,7 @@ In the editor, choose **Text**. SnipFast finds the lines of text in the picture 
 - A run is stopped after 60 s. At most one tesseract runs at a time, and it is killed when you crop again, close the window or press `+ New`.
 - Images up to 1 megapixel are enlarged 2x first (small text is read much better). Words tesseract is less than 60% sure of are left out, so Copy all text can have gaps.
 - Line boxes come from tesseract's layout analysis, so side-by-side columns are separate lines.
-- Windows: not yet. The Text tool says "Text recognition is not available on Windows yet".
+- Windows: coming soon. The Text tool says "Text recognition is coming soon on Windows".
 
 ## Privacy
 

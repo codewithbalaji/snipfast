@@ -17,7 +17,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-e8590c" alt="MIT license"></a>
 </p>
 
-SnipFast is an open source snipping tool and screenshot tool for Linux on Wayland and X11. Capture an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR, or record your screen as an MP4. It is one small Rust app (egui) that works offline. If you are looking for a Snipping Tool alternative on Linux, the workflow is the familiar one: press the hotkey, drag, paste. [See the measurements](docs/measurements.md).
+SnipFast is an open source snipping tool and screenshot tool for Linux on Wayland and X11. Capture an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR, or record your screen as an MP4. It is one small Rust app (egui) that works offline. Press the hotkey, drag, paste. [See the measurements](docs/measurements.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -98,7 +98,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows is experimental.** It only compiles. The tray, hotkey, OCR and recording are not there yet.
+- **Windows:** coming soon.
 - **Recording is being redesigned.** It has no sound yet (microphone and system sound are in progress), and X11 recording was only checked as pipeline text. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only.**
@@ -128,7 +128,5 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first. SnipFast stays offline and small 
 ## Acknowledgements
 
 The toolbar icons are a subset of [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT). The logo wordmark is derived from [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1). The UI is built with [egui](https://www.egui.rs). Text recognition uses [tesseract](https://github.com/tesseract-ocr/tesseract), and recording uses [GStreamer](https://gstreamer.freedesktop.org/), both as separate programs on your system. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-Not affiliated with Microsoft. Windows and Snipping Tool are trademarks of Microsoft Corporation.
 
 Licensed under the [MIT License](LICENSE).

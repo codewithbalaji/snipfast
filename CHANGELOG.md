@@ -20,7 +20,7 @@ First public state of the project. Nothing is released yet.
 
 ### Known gaps
 
-- Windows only compiles (`cargo check`); it has not been run. The Windows tray and hotkey (`--daemon` exits with code 2), OCR and video are not available there yet.
+- Windows: coming soon.
 - Video: X11 recording is checked only as pipeline text, and several monitors are not verified. KDE is not checked. No non-English OCR and no redaction tool.
 - TODO: AppImage and Flatpak packages (Flatpak needs tesseract and the encoder bundled first).
 

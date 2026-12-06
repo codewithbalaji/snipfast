@@ -57,7 +57,7 @@ pub fn recognize(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Lin
 
 #[cfg(not(target_os = "linux"))]
 fn read(_: &RgbaImage, _: [u32; 2], _: &Job) -> Result<Vec<Line>, String> {
-    Err("Text recognition is not available on Windows yet".into())
+    Err("Text recognition is coming soon on Windows".into())
 }
 
 #[cfg(target_os = "linux")]

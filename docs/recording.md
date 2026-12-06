@@ -27,7 +27,7 @@ SnipFast uses the ScreenCast portal. The first time, GNOME shows its screen pick
 - A recording stops after 4 hours (the timer window ends it and saves the file; a frame cap in the recorder is a second limit if SnipFast itself dies).
 - A normal stop gives a plain MP4 (checked with a test source).
 - If SnipFast is closed or killed in any way, even `kill -9`, the kernel tells the recorder (it runs under `setpriv --pdeathsig INT`) to finish. If the recorder itself has to be killed, or does not get to finish, the MP4 is written in one-second fragments: it is a playable, possibly fragmented file that plays up to about the last second, but it may not be a tidy, seekable file. Tested with a test video source, not with a real screen stream.
-- Windows: not yet ("Video recording is not available on Windows yet").
+- Windows: coming soon ("Video recording is coming soon on Windows").
 
 ## Remembered screen choice
 

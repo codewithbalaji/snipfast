@@ -7,7 +7,7 @@ use eframe::egui::{self, Key, Layout, Modifiers};
 /// Tooltip on every Window choice on Wayland: what GNOME's own screenshot tool does besides handing us the image.
 pub const WAYLAND_WINDOW_NOTE: &str = "GNOME's screenshot tool takes this snip. It also copies it to the clipboard (clipboard history can see it), saves a PNG that SnipFast deletes (kept if you deny Share), adds a Recent files entry and shows a notification.";
 
-const NO_VIDEO_TIP: &str = "Screen recording is not available on Windows yet";
+const NO_VIDEO_TIP: &str = "Screen recording is coming soon on Windows";
 
 pub struct HomeState {
     pub mode: Mode,

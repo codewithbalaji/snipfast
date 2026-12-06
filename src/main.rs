@@ -144,7 +144,7 @@ pub fn window_allowed(cfg: &config::Config) -> bool {
     window_ok(cfg.clipboard_history, platform::wayland())
 }
 
-const NO_VIDEO: &str = "Video recording is not available on Windows yet";
+const NO_VIDEO: &str = "Video recording is coming soon on Windows";
 
 const WINDOW_REFUSED: &str = "window mode on Wayland uses GNOME's screenshot tool, which keeps clipboard history; it is off because clipboard_history = false";
 
@@ -475,7 +475,7 @@ fn main() -> ExitCode {
         Ok(Cmd::Daemon) => daemon::run(),
         #[cfg(not(target_os = "linux"))]
         Ok(Cmd::Daemon) => {
-            eprintln!("snipfast: the daemon is not available on Windows yet");
+            eprintln!("snipfast: the daemon is coming soon on Windows");
             ExitCode::from(EXIT_USAGE)
         }
     }

@@ -9,7 +9,7 @@ SnipFast itself is MIT licensed (see `LICENSE`). It includes or uses the followi
 - What: a subset of the icon font, in `assets/fonts/` (`fluent-regular.subset.ttf`, `fluent-filled.subset.ttf`, the glyph list in `fluent-icons.txt`). `scripts/build-icon-font.sh` rebuilds it from a pinned upstream commit.
 - Version: 1.1.347. Source: <https://github.com/microsoft/fluentui-system-icons>
 - Licence: MIT, Copyright (c) 2020 Microsoft Corporation. Full text: `assets/fonts/LICENSE-fluentui-system-icons.txt`.
-- The icons are used under that licence. "Microsoft", "Windows" and "Fluent" are trademarks of Microsoft Corporation; SnipFast is not affiliated with or endorsed by Microsoft.
+- The icons are used under that licence.
 
 ### egui and eframe
 
@@ -66,4 +66,4 @@ SnipFast does not link, bundle or redistribute these. If they are installed on y
 | `setpriv` (util-linux) | Makes the recorder stop when SnipFast dies | GPL-2.0-or-later | System command |
 | xdg-desktop-portal and your desktop's backend | Screenshot, screen-cast and shortcut portals on Wayland | LGPL-2.1-or-later and others | D-Bus calls |
 
-The SnipFast release packages (`.deb`, tarball, Windows zip) contain only SnipFast and its Rust dependencies.
+The SnipFast release packages (`.deb`, tarball) contain only SnipFast and its Rust dependencies.

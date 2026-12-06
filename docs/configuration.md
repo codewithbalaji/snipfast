@@ -30,7 +30,7 @@ default_mode = "rect"
 |---|---|
 | 0 | done: the editor was reached and closed, a recording was saved, the main window was closed or started a snip, `--help` / `--version`, or `--daemon` quit from the tray or found another daemon already running |
 | 1 | cancelled: Esc, close or Alt+F4 in the overlay, or Cancel before Start in the recording window, or the portal reported Cancelled (with `--return` the main window is started first) |
-| 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false`, or `--daemon` on Windows (not available yet) |
+| 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false`, or `--daemon` on Windows (coming soon) |
 | 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), a Wayland window snip larger than 8192 px, the main window could not start the snip, or a recording failed or was too short |
 | 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, the hotkey stopped while there is no tray, or the hotkey and the tray both stopped |
 

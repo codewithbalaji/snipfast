@@ -1,13 +1,13 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui. A Windows build is planned. Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui. Windows support is coming soon. Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
 - **Offline.** No network code, no telemetry, no update checks, no cloud upload, no "share" features. A pull request that adds an HTTP, TLS, analytics or crash-reporting crate will be closed. `cargo deny check` and the review look for this.
 - **Small and fast.** One binary, a few seconds from key press to the overlay. Say what a new dependency costs in binary size and start time, and ask before you add one. Prefer the standard library and crates already in `Cargo.lock`.
 - **Private by default.** No history, no logs of content, no state files beyond what `SECURITY.md` lists. Helper programs (tesseract, GStreamer) run as hardened child processes and are never linked or bundled.
-- **Familiar, not a copy.** The layout may follow what users know from other snipping tools, but do not copy another product's name, strings, icons or artwork.
+- **Our own design.** Don't copy another product's name, strings, icons or artwork.
 
 If you are unsure whether an idea fits, open a feature request first.
 
@@ -56,7 +56,7 @@ Do not commit large media. Screenshots for the README come from `scripts/ui-shot
 
 ## Releases (maintainer)
 
-Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, the Windows zip, `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
+Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
 
 TODO: an AppImage and a Flatpak. Flatpak needs tesseract and the video encoder bundled first, and its sandbox rules for the portals checked. These are not done, so no workflow exists for them.
 

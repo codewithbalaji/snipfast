@@ -5,7 +5,7 @@
 #
 # `docs` (alone) regenerates the README screenshots in docs/ instead: screenshot-dark/light.png (editor with a pen
 # stroke, a highlighter mark and an arrow), home-dark.png, overlay-dark.png. They show only a FAKE desktop drawn here
-# (gradient, a fake terminal, lorem ipsum text), never the real screen and never the Microsoft reference images.
+# (gradient, a fake terminal, lorem ipsum text), never the real screen and never the reference images.
 # Window crops and click coordinates below are for scale 1.25 on the 1280x820 Xephyr screen.
 # Isolation: its own DISPLAY (:88), HOME, XDG dirs and D-Bus session; Wayland variables are removed; it kills only the
 # processes it started, and fails if a `snipfast --daemon` appeared meanwhile.

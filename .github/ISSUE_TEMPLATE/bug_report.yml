@@ -20,7 +20,7 @@ body:
     id: distro
     attributes:
       label: Distribution and version
-      placeholder: "Ubuntu 24.04 / Fedora 42 / Arch / Windows 11 (build only)"
+      placeholder: "Ubuntu 24.04 / Fedora 42 / Arch"
     validations:
       required: true
   - type: dropdown
