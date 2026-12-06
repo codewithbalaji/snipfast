@@ -15,6 +15,8 @@ const SEG_W: f32 = 38.0;
 const TOOL: f32 = 36.0;
 const MENU_W: f32 = 176.0;
 const BODY: f32 = 14.0;
+const SWITCH_W: f32 = 40.0;
+const SWITCH_H: f32 = 20.0;
 
 pub fn bar_frame(v: &Visuals) -> Frame {
     Frame::new()
@@ -302,6 +304,119 @@ pub fn menu_item(ui: &mut Ui, ic: Option<Icon>, label: &str, selected: bool) -> 
         col,
     );
     focus_ring(ui, &hovered, p);
+    r
+}
+
+/// A full-width settings row: `label` on the left, an on/off switch on the right. Space or a click toggles it;
+/// `changed()` is true on the frame it flipped. Disabled looks greyed and does nothing.
+#[allow(dead_code)] // the Settings card uses the next two widgets (next commits)
+pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let p = pal(ui.visuals());
+    let enabled = ui.is_enabled();
+    let (rect, mut r) = ui.allocate_exact_size(vec2(ui.available_width(), CTRL_H), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    describe(&r, Role::CheckBox, enabled, label, Some(*on));
+    let col = fg(ui, p);
+    ui.painter().text(
+        pos2(rect.min.x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(BODY),
+        col,
+    );
+    let track = Rect::from_center_size(
+        pos2(rect.max.x - SWITCH_W / 2.0, rect.center().y),
+        vec2(SWITCH_W, SWITCH_H),
+    );
+    let (fill, line, knob) = match (enabled, *on) {
+        (true, true) => (
+            p.accent,
+            p.accent,
+            if ui.visuals().dark_mode {
+                p.seg
+            } else {
+                Color32::WHITE
+            },
+        ),
+        (true, false) => (Color32::TRANSPARENT, p.text_dim, p.text_dim),
+        (false, true) => (p.text_disabled, p.text_disabled, p.bar),
+        (false, false) => (Color32::TRANSPARENT, p.text_disabled, p.text_disabled),
+    };
+    ui.painter().rect_filled(track, SWITCH_H / 2.0, fill);
+    ui.painter().rect_stroke(
+        track,
+        SWITCH_H / 2.0,
+        Stroke::new(1.0, line),
+        StrokeKind::Inside,
+    );
+    let off_x = track.min.x + SWITCH_H / 2.0;
+    let on_x = track.max.x - SWITCH_H / 2.0;
+    let (cx, size) = if *on { (on_x, 14.0) } else { (off_x, 12.0) };
+    ui.painter()
+        .circle_filled(pos2(cx, track.center().y), size / 2.0, knob);
+    if enabled && (r.hovered() || r.is_pointer_button_down_on()) {
+        ui.painter().rect_filled(
+            rect,
+            RADIUS,
+            if r.is_pointer_button_down_on() {
+                p.pressed
+            } else {
+                p.hover
+            },
+        );
+    }
+    focus_ring(ui, &r, p);
+    r
+}
+
+/// A bordered 176 pt button showing `current` and a chevron; it opens a menu (`menu` fills it with `menu_item`s, the
+/// popup closes on a click). Esc with it open closes only the popup (egui's Modal leaves Esc to an open popup).
+#[allow(dead_code)]
+pub fn text_dropdown(
+    ui: &mut Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    current: &str,
+    tooltip: &str,
+    menu: impl FnOnce(&mut Ui),
+) -> Response {
+    let p = pal(ui.visuals());
+    let enabled = ui.is_enabled();
+    let (rect, _) = ui.allocate_exact_size(vec2(MENU_W, CTRL_H), Sense::hover());
+    let r = ui.interact(rect, ui.scope_id().with(id_salt), Sense::click());
+    describe(&r, Role::ComboBox, enabled, tooltip, None);
+    ui.painter().rect_filled(rect, RADIUS, p.btn);
+    ui.painter().rect_stroke(
+        rect,
+        RADIUS,
+        Stroke::new(1.0, p.btn_border),
+        StrokeKind::Inside,
+    );
+    let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&r));
+    state_fill(ui, &r, p, open, RADIUS);
+    ui.painter().text(
+        pos2(rect.min.x + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        current,
+        FontId::proportional(BODY),
+        fg(ui, p),
+    );
+    icon::paint(
+        ui.painter(),
+        pos2(rect.max.x - 18.0, rect.center().y),
+        CHEVRON,
+        CHEVRON_SIZE,
+        if enabled { p.text_dim } else { p.text_disabled },
+    );
+    focus_ring(ui, &r, p);
+    let r = tip(r, tooltip);
+    Popup::menu(&r).show(|ui| {
+        ui.set_min_width(MENU_W);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        menu(ui);
+    });
     r
 }
 

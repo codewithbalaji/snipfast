@@ -1,5 +1,6 @@
 //! Dev-only gallery of the `src/ui` widgets: `cargo run --example ui_gallery -- [1|2|3] [dark|light]`.
-//! Page 1 mocks the main window, page 2 the editor toolbar, page 3 the overlay pill, menu and every icon.
+//! Page 1 mocks the main window, page 2 the editor toolbar, page 3 the overlay pill, menu and every icon, page 4 the
+//! switch and text dropdown inside a modal (add `open` to start with the dropdown open; Esc then closes only it).
 #[allow(dead_code)]
 #[path = "../src/ui/mod.rs"]
 mod ui;
@@ -11,6 +12,9 @@ struct Gallery {
     mode: usize,
     delay: usize,
     tool: usize,
+    switches: [bool; 3],
+    pick: usize,
+    open_once: bool,
 }
 
 fn shape_menu(ui: &mut Ui) {
@@ -251,11 +255,72 @@ fn page3(ui: &mut Ui) {
         });
 }
 
+/// The Settings card's rows in a Modal: a text dropdown, switches (one disabled) and a disabled dropdown.
+fn page4(g: &mut Gallery, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let p = ui::pal(ui.visuals());
+    let frame = Frame::new()
+        .fill(p.flyout)
+        .stroke(egui::Stroke::new(1.0, p.flyout_border))
+        .corner_radius(ui::PILL_RADIUS)
+        .inner_margin(egui::Margin::same(20))
+        .shadow(ctx.global_style().visuals.popup_shadow);
+    let m = egui::Modal::new(egui::Id::unique("gallery-modal"))
+        .frame(frame)
+        .show(&ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(
+                egui::RichText::new("APPEARANCE")
+                    .size(12.0)
+                    .color(p.text_dim),
+            );
+            let names = ["System", "Light", "Dark"];
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui::text_dropdown(ui, "theme", names[g.pick], "Theme", |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            if ui::menu_item(ui, None, n, g.pick == i).clicked() {
+                                g.pick = i;
+                            }
+                        }
+                    });
+                    if std::mem::take(&mut g.open_once) {
+                        egui::Popup::toggle_id(&ctx, egui::Popup::default_response_id(&r));
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("SNIPPING").size(12.0).color(p.text_dim));
+            ui::switch(ui, &mut g.switches[0], "Copy each snip to the clipboard");
+            ui::switch(ui, &mut g.switches[1], "Let clipboard history keep snips");
+            ui.add_enabled_ui(false, |ui| {
+                ui::switch(ui, &mut g.switches[2], "Disabled switch (on)");
+                ui::switch(ui, &mut false.clone(), "Disabled switch (off)");
+                ui.horizontal(|ui| {
+                    ui.label("Disabled dropdown");
+                    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui::text_dropdown(ui, "off", "No limit", "Set by SNIPFAST_THEME", |_| {});
+                    });
+                });
+            });
+        });
+    if m.should_close() {
+        std::process::exit(0);
+    }
+}
+
 impl eframe::App for Gallery {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         match self.page {
             1 => home(self, ui),
             2 => editor(self, ui),
+            4 => {
+                egui::CentralPanel::default()
+                    .frame(ui::home_frame(ui.visuals()))
+                    .show(ui, |_| {});
+                page4(self, ui);
+            }
             _ => {
                 egui::CentralPanel::default()
                     .frame(ui::home_frame(ui.visuals()))
@@ -290,6 +355,9 @@ fn main() -> eframe::Result {
                 mode: 0,
                 delay: 0,
                 tool: 0,
+                switches: [true, false, true],
+                pick: 0,
+                open_once: args.iter().any(|a| a == "open"),
             }))
         }),
     )

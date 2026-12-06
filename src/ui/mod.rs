@@ -176,6 +176,23 @@ pub fn install(ctx: &Context) {
     }
 }
 
+/// True when `SNIPFAST_THEME=light|dark` is set: it wins over the Settings choice (X11 has no theme detection).
+#[allow(dead_code)] // the Settings card uses these two (next commits)
+pub fn theme_forced() -> bool {
+    matches!(
+        std::env::var("SNIPFAST_THEME").as_deref(),
+        Ok("light" | "dark")
+    )
+}
+
+/// The user's theme choice from Settings, applied live. A no-op while `SNIPFAST_THEME` is forcing one.
+#[allow(dead_code)]
+pub fn set_theme_pref(ctx: &Context, pref: egui::ThemePreference) {
+    if !theme_forced() {
+        ctx.set_theme(pref);
+    }
+}
+
 /// Where the centre group of a toolbar starts (x from the bar's content left), centred in the gap between the left
 /// and right groups. `None` when it does not fit with `GAP` on both sides: the caller wraps instead.
 pub fn bar_layout(avail: f32, left: f32, centre: f32, right: f32) -> Option<f32> {
