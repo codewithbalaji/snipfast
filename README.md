@@ -47,14 +47,18 @@ One overlay window per monitor; the toolbar is on the first one (winit's monitor
 
 **One-time setup on GNOME Wayland** (tested on GNOME 50 only; KDE is not checked):
 
-1. Put `assets/io.github.codewithbalaji.Snip.desktop` into `~/.local/share/applications/` (mode 0644) and change `Exec=snip` to the absolute path of the binary, with no arguments. The portal looks the app up by this file name (the app id is `io.github.codewithbalaji.Snip`). In a `.desktop` file a `%` must be written `%%` and a path with spaces must be in double quotes.
-2. Allow screenshots for the app. When snip runs under this app id (from the app grid, or started by the daemon), the Screenshot portal asks for a per-app permission and cannot show its question, so the capture fails with "Screenshot permission denied by the desktop portal". Grant it once:
+1. Put `assets/io.github.codewithbalaji.Snip.desktop` into `~/.local/share/applications/` (mode 0644) and replace the placeholder `Exec=/ABSOLUTE/PATH/TO/snip` with the absolute path of the binary, with no arguments. It must be replaced: the file does not work as shipped, and a bare `Exec=snip` would run whatever `snip` comes first on `PATH` with the permission from step 2. The portal looks the app up by this file name (the app id is `io.github.codewithbalaji.Snip`). Quoting in a `.desktop` file: write `%` as `%%`, and put the path in double quotes if it has spaces or any of `"` `` ` `` `$` `\`, with each of those four escaped by a `\` inside the quotes (a `\` has to be doubled once more in the file). The simplest way is a path without such characters.
+2. Allow screenshots for Snip. When snip runs under this app id (from the app grid, or from an autostart entry named like the app id, see "Autostart"; not verified for autostart), the Screenshot portal asks for a per-app permission and cannot show its question, so the capture fails with "Screenshot permission denied by the desktop portal". Grant it once:
    ```
    gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot io.github.codewithbalaji.Snip "['yes']"
    ```
-   Revoke it with the same command and `"['no']"`. snip never writes the permission store itself.
+   This lets anything running as `io.github.codewithbalaji.Snip` take screenshots without asking, and the grant stays after you remove snip or the `.desktop` file. Grant it only if you use the app grid or the daemon. To force a denial use the same command with `"['no']"`. To remove the entry completely (back to the default, ask):
+   ```
+   gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot screenshot io.github.codewithbalaji.Snip
+   ```
+   snip never writes the permission store itself.
 3. Start `snip --daemon`. The first time, GNOME shows a dialog for the shortcut "Start a snip" with the suggested key (Super+Shift+S). Accept it or pick another key; GNOME remembers the choice. The `hotkey` config value is only a suggestion on Wayland.
-4. The tray icon needs an AppIndicator extension on GNOME (Ubuntu has it). Without it, stderr says "no tray" and only the hotkey works.
+4. The tray icon needs an AppIndicator extension on GNOME (Ubuntu has it). Without it, stderr says "no tray host yet; the icon appears when one starts", the hotkey works, and the icon shows up if the extension starts later (for example right after login). The daemon only says "the tray could not start" when the tray service itself fails (for example no session bus).
 
 On X11 there is no dialog: the daemon grabs the key itself (`hotkey`, default Super+Shift+S; Ctrl = Control, Alt = Mod1 and Super = Mod4 are assumed, as on a standard layout). If another program holds the key, stderr says so and only the tray remains.
 
@@ -64,13 +68,13 @@ Good to know:
 - **Held key:** a trigger fires only after one second without another trigger, so holding the key (autorepeat) gives one snip. At most three snips started by the daemon may be alive at once (a snip lingers while it serves the clipboard); a fourth trigger prints a line on stderr and does nothing.
 - **Tray snips have no activation token** (the tray library cannot get one), so on some desktops the overlay may need a click before it takes keys. The hotkey passes a token on GNOME, and the mouse always works.
 - **After an `xdg-desktop-portal` restart the hotkey stops silently**, and a restarted daemon occasionally got no key events in testing (cause not known). If the hotkey does nothing, quit the daemon and start it again.
-- **Starting from a terminal:** snips started by the daemon inherit its stderr. If you close that terminal they may get an I/O error when they print. Start the daemon from autostart or with `setsid snip --daemon`.
+- **Starting from a terminal:** snips started by the daemon inherit its stderr. If you close that terminal they may crash when they print. Start the daemon from autostart or with `setsid snip --daemon`.
 - **Stopping:** tray Quit, or `pkill -u "$USER" -f -- '(^|/)snip --daemon$'`. Snips that are already open keep running.
 - **Updating the binary** while the daemon runs is fine: the next trigger starts the new file at the same path.
 
 ### Autostart
 
-`~/.config/autostart/snip-daemon.desktop` (mode 0644), with the absolute path and the quoting rule above:
+`~/.config/autostart/io.github.codewithbalaji.Snip.desktop` (mode 0644). Use exactly this file name, the same as the app id: GNOME starts autostart entries in a systemd scope named after the file, and the portal takes the app id from that scope, so a different name would not match the permission from step 2. Use the absolute path and the quoting rule above:
 
 ```
 [Desktop Entry]
@@ -80,7 +84,7 @@ Exec=/home/you/.local/bin/snip --daemon
 Terminal=false
 ```
 
-The application `.desktop` file has `Exec=` with no arguments (it opens the main window); `--daemon` appears only in the autostart file. Not verified: logging out and in with this file.
+The application `.desktop` file has `Exec=` with no arguments (it opens the main window); `--daemon` appears only in the autostart file. **Autostart is not verified**: logging out and in with this file, whether the app id then matches, whether a hotkey snip captures, and whether the tray icon is there (the tray waits for the AppIndicator watcher, see step 4).
 
 ## Keyboard shortcut without the daemon (Linux)
 
@@ -123,7 +127,7 @@ default_mode = "rect"
 | 1 | cancelled: Esc, close or Alt+F4 in the overlay, or the portal reported Cancelled (with `--return` the main window is started first) |
 | 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false`, or `--daemon` on Windows (not available yet) |
 | 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), a Wayland window snip larger than 8192 px, or the main window could not start the snip |
-| 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, or the hotkey stopped while there is no tray |
+| 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, the hotkey stopped while there is no tray, or the hotkey and the tray both stopped |
 
 On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
 
@@ -140,8 +144,8 @@ On a capture failure (code 3) a small error window opens when stderr is not a te
 - **A lingering process holds the image.** On Linux the clipboard content belongs to the process that set it. After you close the window, `snip` stays alive without a window and keeps serving the image until another app copies something (it then exits by itself). Until then the image stays in that process's memory. Normally one such process exists, because the next snip replaces the previous one (see `+ New` above for the exception). Set `clipboard_linger_max_mins` to make it give up after N minutes; the clipboard is then empty. If you copied something else before closing the window, snip exits at once and does not touch your clipboard.
 - **Saving.** Files are written to a temporary name in the target folder and then renamed over the target, with mode 0644 for a new file (an existing file keeps its mode). If you type a name without extension, `.png` is added, and an existing file of that name is never overwritten.
 - **Window list (X11, Windows).** Window rectangles are read once at capture time and used only to highlight and cut from the frozen screenshot. No titles, names or process ids are read, stored or printed. xcap (Windows) reads such data internally while it lists windows, but snip never asks for it.
-- **Daemon.** It reads no image or clipboard data and opens no window. It starts only the saved, checked path of its own binary with fixed arguments (never a shell, and the hotkey text never reaches a command line). The activation token the portal sends goes only into the environment of the snip it starts, is dropped when a trigger does not fire, and is never printed or stored. The lock file `$XDG_RUNTIME_DIR/snip-daemon.lock` (else `~/.local/state/snip/daemon.lock`) is empty and 0600. There is no socket: any program of yours on the same session bus can press "New snip" or Quit through the tray or the portal. With `default_mode = "full"` and `auto_copy = true` such a trigger copies the whole screen to the clipboard without a click (the editor window is visible). That is accepted.
-- **No persistence.** snip keeps no history, no state files and no logs. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content or tokens.
+- **Daemon.** It reads no image or clipboard data and opens no window. It starts only the saved, checked path of its own binary with fixed arguments (never a shell, and the hotkey text never reaches a command line). The activation token the portal sends goes only into the environment of the snip it starts, is dropped when a trigger does not fire, and is never printed or stored. The lock file `$XDG_RUNTIME_DIR/snip-daemon.lock` (else `~/.local/state/snip/daemon.lock`) is empty and 0600. There is no socket: any program of yours on the same session bus can press "New snip" or Quit through the tray or the portal. With `default_mode = "full"` and `auto_copy = true` such a trigger copies the whole screen to the clipboard without a click and, with the screenshot permission granted, no portal prompt (the editor window is visible). That is accepted.
+- **No persistence.** snip keeps no history, no state files (except an empty daemon lock) and no logs. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content or tokens.
 
 ## Measured
 

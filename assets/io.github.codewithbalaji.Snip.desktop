@@ -2,7 +2,7 @@
 Type=Application
 Name=Snip
 Comment=Screenshot snipping tool
-Exec=snip
+Exec=/ABSOLUTE/PATH/TO/snip
 Icon=applets-screenshooter-symbolic
 Terminal=false
 Categories=Utility;Graphics;
