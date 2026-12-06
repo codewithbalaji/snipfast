@@ -350,6 +350,15 @@ mod args_tests {
     }
 
     #[test]
+    fn args_flag_as_value_and_delay_edges() {
+        assert!(p("--mode --delay 5").is_err(), "a flag is not a mode");
+        assert!(p("--delay --mode free").is_err(), "a flag is not a delay");
+        assert_eq!(p("--delay 030"), home(Mode::Rect, 30));
+        assert!(p("--delay 31").is_err() && p("--delay ").is_err());
+        assert_eq!(p("--delay 5 --delay 7"), home(Mode::Rect, 7), "last one wins");
+    }
+
+    #[test]
     fn args_mode_as_str_roundtrip() {
         for m in [Mode::Rect, Mode::Free, Mode::Full] {
             assert_eq!(p(&format!("--mode {}", m.as_str())), home(m, 0));

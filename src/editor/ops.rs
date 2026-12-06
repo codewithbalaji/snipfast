@@ -290,6 +290,30 @@ mod tests {
     }
 
     #[test]
+    fn undone_erase_is_dropped_by_a_new_op_and_indices_stay_valid() {
+        let mut d = doc();
+        d.push(stroke(&[[0.0, 0.0], [9.0, 0.0]], 2.0)); // 0
+        d.push(Op::Erase(0)); // 1
+        assert_eq!(drawn_idx(&d), Vec::<usize>::new());
+        d.undo();
+        d.push(stroke(&[[0.0, 5.0], [9.0, 5.0]], 2.0)); // new index 1; the old Erase is gone
+        assert_eq!(drawn_idx(&d), vec![0, 1]);
+        assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn undo_of_crop_after_erase_keeps_erase() {
+        let mut d = doc();
+        d.push(stroke(&[[0.0, 0.0], [9.0, 0.0]], 2.0));
+        d.push(Op::Erase(0));
+        d.push(crop(3));
+        assert_eq!(d.crop().map(|r| r.x), Some(3));
+        d.undo();
+        assert!(d.crop().is_none());
+        assert_eq!(drawn_idx(&d), Vec::<usize>::new());
+    }
+
+    #[test]
     fn hit_test_topmost_first_and_tolerance_plus_half_width() {
         let mut d = doc();
         d.push(stroke(&[[0.0, 10.0], [50.0, 10.0]], 4.0)); // 0
