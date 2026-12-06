@@ -32,7 +32,12 @@ jobs:
           [ "v$VERSION" = "$TAG" ] || { echo "tag $TAG does not match Cargo.toml version $VERSION" >&2; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - name: No dev hooks in the source
-        run: '! grep -rnE "DEVHOOK|SNIPFAST_TEST_" src'
+        run: |
+          # grep exit 1 = no match (good); 0 = a hook was found; 2 = grep itself failed. Only 1 passes.
+          test -d src
+          rc=0
+          grep -rnE "DEVHOOK|SNIPFAST_TEST_|PERM_SHOT" src || rc=$?
+          [ "$rc" -eq 1 ] || { echo "dev hook found in src (or grep failed)" >&2; exit 1; }
       - name: Build
         run: cargo build --release --locked
       - name: Package tar.gz
