@@ -1,0 +1,93 @@
+name: Bug report
+description: Something does not work, the app crashed, or a capture or recording is wrong.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy warning.** Do not attach screenshots or recordings that show private data (documents, chats, passwords, tokens, names). Crop or redact first, or reproduce the problem with fake content. SnipFast keeps no log files; copy the text SnipFast printed in the terminal (`snipfast ... 2>&1`), it never contains image data, clipboard content or recognised text.
+
+        Vulnerabilities do not belong here: report them privately (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: SnipFast version and how you installed it
+      description: Output of `snipfast --version`.
+      placeholder: "0.1.0 from the .deb / the tarball / cargo build from commit abc1234"
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      placeholder: "Ubuntu 24.04 / Fedora 42 / Arch / Windows 11 (build only)"
+    validations:
+      required: true
+  - type: dropdown
+    id: desktop
+    attributes:
+      label: Desktop
+      options:
+        - GNOME
+        - KDE Plasma
+        - Xfce
+        - Cinnamon
+        - MATE
+        - Sway or another wlroots compositor
+        - Other (write it below)
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: Session type
+      description: "`echo $XDG_SESSION_TYPE` prints it."
+      options:
+        - Wayland
+        - X11
+        - Windows
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: feature
+    attributes:
+      label: Which part
+      options:
+        - Rectangle, window, freeform or full snip
+        - Annotation editor
+        - Text recognition (OCR)
+        - Tray and global hotkey (--daemon)
+        - Screen recording
+        - Clipboard or saving
+        - Main window or settings
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `snipfast --capture --mode window`
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output and exit code
+      description: "Start SnipFast from a terminal and paste what it prints, plus `echo $?`. Remove paths or names you do not want to share."
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: "Number of monitors and scaling, whether tesseract or GStreamer is installed (for OCR or recording problems), your `config.toml` if it matters."

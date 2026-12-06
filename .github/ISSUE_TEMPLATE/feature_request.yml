@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest an improvement. Read the product boundaries first.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        SnipFast is offline by design: no network code, no telemetry, no cloud upload. It also aims to stay small and fast. Requests that need any of those will be declined (see CONTRIBUTING.md).
+
+        **Privacy warning.** Do not attach screenshots or recordings with private data. Use mock-ups or fake content.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you want to solve?
+      description: Describe what you are trying to do, not only the feature you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like SnipFast to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: Other tools or workarounds, and why they do not fit.
+  - type: dropdown
+    id: session
+    attributes:
+      label: Where do you need it
+      multiple: true
+      options:
+        - Linux, Wayland
+        - Linux, X11
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Distribution and desktop (if it matters)
+      placeholder: "Fedora 42, KDE Plasma on Wayland"
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Boundaries
+      options:
+        - label: This does not need network access, telemetry or an account.
+          required: true
+        - label: I checked the open issues for a similar request.
+          required: true

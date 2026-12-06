@@ -1,0 +1,149 @@
+name: Release
+
+# Push a tag vX.Y.Z (it must match the version in Cargo.toml). The result is a DRAFT release:
+# review it and publish by hand. No secrets other than the automatic GITHUB_TOKEN.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x86_64 (tar.gz, deb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Tag matches Cargo.toml
+        run: |
+          set -euo pipefail
+          VERSION="$(cargo metadata --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          [ "v$VERSION" = "$TAG" ] || { echo "tag $TAG does not match Cargo.toml version $VERSION" >&2; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package tar.gz
+        run: |
+          set -euo pipefail
+          D="snipfast-$VERSION-linux-x86_64"
+          mkdir -p "dist/$D"
+          install -m 0755 target/release/snipfast "dist/$D/snipfast"
+          cp LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md "dist/$D/"
+          cp assets/io.github.codewithbalaji.SnipFast.desktop assets/brand/snipfast.svg "dist/$D/"
+          tar -C dist -czf "dist/$D.tar.gz" "$D"
+          rm -r "dist/$D"
+      - name: Package deb
+        run: |
+          set -euo pipefail
+          APP_ID=io.github.codewithbalaji.SnipFast
+          R="$RUNNER_TEMP/deb"
+          install -D -m 0755 target/release/snipfast "$R/usr/bin/snipfast"
+          # The shipped .desktop file has a placeholder Exec and a stock icon name: set both for the package.
+          mkdir -p "$R/usr/share/applications"
+          sed -e 's|^Exec=.*|Exec=/usr/bin/snipfast|' -e "s|^Icon=.*|Icon=$APP_ID|" \
+            "assets/$APP_ID.desktop" > "$R/usr/share/applications/$APP_ID.desktop"
+          chmod 0644 "$R/usr/share/applications/$APP_ID.desktop"
+          install -D -m 0644 assets/brand/snipfast.svg "$R/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+          install -D -m 0644 LICENSE "$R/usr/share/doc/snipfast/copyright"
+          install -D -m 0644 THIRD-PARTY-NOTICES.md "$R/usr/share/doc/snipfast/THIRD-PARTY-NOTICES.md"
+          mkdir -p "$R/DEBIAN"
+          cat > "$R/DEBIAN/control" <<CONTROL
+          Package: snipfast
+          Version: $VERSION
+          Section: graphics
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Balaji D <https://github.com/codewithbalaji/snipfast>
+          Depends: libc6
+          Recommends: tesseract-ocr, gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-ugly
+          Homepage: https://github.com/codewithbalaji/snipfast
+          Description: Small offline screenshot, annotation, OCR and screen-recording tool
+           Rectangle, window, freeform and full-screen snips with an annotation editor,
+           text recognition (needs tesseract) and screen recording (needs GStreamer).
+           No network code and no telemetry. Wayland and X11.
+          CONTROL
+          chmod -R g-w "$R"
+          dpkg-deb --root-owner-group --build "$R" "dist/snipfast_${VERSION}_amd64.deb"
+          dpkg-deb --info "dist/snipfast_${VERSION}_amd64.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64 (zip, experimental)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          D="snipfast-$VERSION-windows-x86_64"
+          mkdir -p "dist/$D"
+          cp target/release/snipfast.exe LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md "dist/$D/"
+          (cd dist && 7z a -tzip "$D.zip" "$D" > /dev/null)
+          rm -r "dist/$D"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Checksums, provenance, draft release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.zip
+            dist/SHA256SUMS
+      - name: Draft release
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "SnipFast ${TAG#v}" \
+            --notes "Draft. Fill in from CHANGELOG.md. Windows build is experimental (compiles, not run). Verify downloads with SHA256SUMS or gh attestation verify."
