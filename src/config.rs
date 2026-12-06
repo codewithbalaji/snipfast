@@ -49,7 +49,7 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 /// Empty or relative values are ignored (the XDG spec says to ignore a relative XDG_CONFIG_HOME).
-fn abs(v: Option<OsString>) -> Option<PathBuf> {
+pub fn abs(v: Option<OsString>) -> Option<PathBuf> {
     v.map(PathBuf::from).filter(|p| p.is_absolute())
 }
 

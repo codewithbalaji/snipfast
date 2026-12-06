@@ -1,6 +1,522 @@
-//! `snip --daemon`: tray and global hotkey. (Stub: filled in by the next commits.)
+//! `snip --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
+//! start. A trigger starts `snip --capture --mode <default_mode>` as a separate process, so a dead daemon never takes a
+//! running snip down with it. One instance only (lock file, S14).
+#![allow(dead_code)] // temporary: removed once the hotkey threads and the tray use everything
+
+use crate::app::Spawn;
+use crate::{EXIT_DONE, EXIT_UI, Mode, config};
+use std::ffi::OsString;
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// Must match the .desktop file name (assets/), because the portal looks the app up by it.
+pub const APP_ID: &str = "io.github.codewithbalaji.Snip";
+const DEFAULT_HOTKEY: &str = "Super+Shift+S";
+/// A trigger fires only after this much quiet (X11 and Wayland autorepeat keep sending presses while a key is held).
+const QUIET: Duration = Duration::from_secs(1);
+/// At most this many children that have not exited yet (a snip lingers while it serves the clipboard).
+const MAX_LIVE: usize = 3;
+
+/// No `Debug` derive on purpose: `Snip` carries an activation token (S15).
+pub enum Msg {
+    Snip(Option<String>),
+    HotkeyGone(String),
+    Quit,
+}
+
+// ---- hotkey parsing ----
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Key {
+    /// `a`-`z` (stored lower case) or `0`-`9`.
+    Char(char),
+    F(u8),
+    Print,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Hotkey {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    sup: bool,
+    key: Key,
+}
+
+impl Hotkey {
+    /// The portal's trigger syntax, modifiers in a fixed order: `CTRL+ALT+SHIFT+LOGO+<keysym name>`.
+    pub fn portal(&self) -> String {
+        let mut s = String::new();
+        for (on, name) in [
+            (self.ctrl, "CTRL+"),
+            (self.alt, "ALT+"),
+            (self.shift, "SHIFT+"),
+            (self.sup, "LOGO+"),
+        ] {
+            if on {
+                s.push_str(name);
+            }
+        }
+        match self.key {
+            Key::Char(c) => s.push(c),
+            Key::F(n) => s.push_str(&format!("F{n}")),
+            Key::Print => s.push_str("Print"),
+        }
+        s
+    }
+
+    /// X11 keysym: Latin-1 letters and digits are their ASCII value.
+    pub fn keysym(&self) -> u32 {
+        match self.key {
+            Key::Char(c) => c as u32,
+            Key::F(n) => 0xffbe + u32::from(n) - 1,
+            Key::Print => 0xff61,
+        }
+    }
+
+    /// Standard X11 layout: Ctrl = Control, Alt = Mod1, Super = Mod4 (other layouts: not verified).
+    pub fn x11_mask(&self) -> u16 {
+        // ModMask bits: SHIFT 1, CONTROL 4, M1 8, M4 64.
+        u16::from(self.shift)
+            | u16::from(self.ctrl) << 2
+            | u16::from(self.alt) << 3
+            | u16::from(self.sup) << 6
+    }
+}
+
+/// `""` = no hotkey. Error reasons are fixed strings and never contain the input (it is user text; S15).
+pub fn parse_hotkey(s: &str) -> Result<Option<Hotkey>, &'static str> {
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    let (mut ctrl, mut alt, mut shift, mut sup) = (false, false, false, false);
+    let mut key: Option<Key> = None;
+    for part in s.split('+') {
+        if key.is_some() {
+            return Err("the key must come last");
+        }
+        let flag = match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => Some(&mut ctrl),
+            "alt" => Some(&mut alt),
+            "shift" => Some(&mut shift),
+            "super" | "logo" => Some(&mut sup),
+            _ => None,
+        };
+        if let Some(f) = flag {
+            if std::mem::replace(f, true) {
+                return Err("a modifier is repeated");
+            }
+        } else {
+            key = Some(parse_key(&part.trim().to_ascii_lowercase())?);
+        }
+    }
+    let Some(key) = key else {
+        return Err("no key after the modifiers");
+    };
+    if matches!(key, Key::Char(_)) && !(ctrl || alt || shift || sup) {
+        return Err("a letter or digit needs a modifier");
+    }
+    Ok(Some(Hotkey {
+        ctrl,
+        alt,
+        shift,
+        sup,
+        key,
+    }))
+}
+
+fn parse_key(k: &str) -> Result<Key, &'static str> {
+    let mut chars = k.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            return Ok(Key::Char(c));
+        }
+    }
+    if k == "print" {
+        return Ok(Key::Print);
+    }
+    match k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+        Some(n) if (1..=12).contains(&n) && !k.starts_with("f0") => Ok(Key::F(n)),
+        _ => Err("unknown key or modifier"),
+    }
+}
+
+// ---- debounce ----
+
+/// Quiet period: fire only if nothing arrived for `QUIET`. The caller sets `last = now` on EVERY trigger, fired or not.
+pub fn should_fire(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|l| now.duration_since(l) >= QUIET)
+}
+
+// ---- single instance (S14) ----
+
+/// `runtime`: `$XDG_RUNTIME_DIR`, already checked by `runtime_dir_ok`. Otherwise the state folder: an absolute
+/// `$XDG_STATE_HOME`, else `$HOME/.local/state`, plus `snip/daemon.lock`. Never a hard-coded /tmp.
+pub fn lock_path(
+    runtime: Option<PathBuf>,
+    state: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(r) = runtime {
+        return Some(r.join("snip-daemon.lock"));
+    }
+    let base = config::abs(state).or_else(|| config::abs(home).map(|h| h.join(".local/state")))?;
+    Some(base.join("snip").join("daemon.lock"))
+}
+
+fn my_uid() -> io::Result<u32> {
+    Ok(std::fs::metadata("/proc/self")?.uid())
+}
+
+/// A folder only we can use: a real directory (the metadata must come from `symlink_metadata`), ours, no group or
+/// other write.
+fn private_dir(m: &std::fs::Metadata, uid: u32) -> bool {
+    m.file_type().is_dir() && m.uid() == uid && m.mode() & 0o022 == 0
+}
+
+/// The runtime dir is used only if it is absolute, a directory, ours and closed to group and others.
+fn runtime_dir_ok(dir: &Path, uid: u32) -> bool {
+    dir.is_absolute()
+        && std::fs::metadata(dir)
+            .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+}
+
+/// `Ok(None)` = another daemon holds the lock. The file stays empty and is never read. Opened O_CLOEXEC (the std
+/// default), so snips we start do not inherit the lock.
+/// `make_dir`: `path` is `<state>/snip/daemon.lock`; the folder is created 0700 and must then pass `private_dir`
+/// (no chmod, an existing wrong folder is an error).
+pub fn take_lock(path: &Path, make_dir: bool) -> io::Result<Option<File>> {
+    if make_dir {
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("the lock path has no folder"))?;
+        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        if !private_dir(&std::fs::symlink_metadata(dir)?, my_uid()?) {
+            return Err(io::Error::other(
+                "the lock folder is not private (it must be a real folder of yours, not writable by others)",
+            ));
+        }
+    }
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn acquire_lock() -> io::Result<Option<File>> {
+    let uid = my_uid()?;
+    let runtime =
+        config::abs(std::env::var_os("XDG_RUNTIME_DIR")).filter(|d| runtime_dir_ok(d, uid));
+    let make_dir = runtime.is_none();
+    let path = lock_path(
+        runtime,
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+    )
+    .ok_or_else(|| io::Error::other("no runtime, state or home folder for the lock"))?;
+    take_lock(&path, make_dir)
+}
+
+// ---- hotkey threads ----
+
+/// Returns after starting a thread that sends `Snip` on each press, and `HotkeyGone` if it stops.
+fn start_hotkey(_hk: Hotkey, _tx: mpsc::Sender<Msg>) {}
+
+/// Returns false if the tray could not start.
+fn start_tray(_tx: mpsc::Sender<Msg>) -> bool {
+    false
+}
+
+// ---- run ----
 
 pub fn run() -> ExitCode {
-    ExitCode::SUCCESS
+    let cfg = config::load();
+    if let Some(w) = &cfg.warning {
+        eprintln!("snip: {w}");
+    }
+    // First, before the portal, the tray or X11: a second daemon must not show a dialog or a second icon.
+    let _lock = match acquire_lock() {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            eprintln!("snip: the daemon is already running");
+            return ExitCode::from(EXIT_DONE);
+        }
+        Err(e) => {
+            crate::report(&format!("Could not take the daemon lock: {e}"));
+            return ExitCode::from(EXIT_UI);
+        }
+    };
+    // Resolved once: after `cargo build` replaces the binary, `current_exe()` would say "(deleted)".
+    let exe = match std::env::current_exe() {
+        Ok(p) if p.is_file() => p,
+        _ => {
+            crate::report("Could not find the snip binary to start snips with.");
+            return ExitCode::from(EXIT_UI);
+        }
+    };
+    let hk = match parse_hotkey(&cfg.hotkey) {
+        Ok(h) => h,
+        Err(why) => {
+            eprintln!("snip: hotkey invalid ({why}), using {DEFAULT_HOTKEY}");
+            parse_hotkey(DEFAULT_HOTKEY).ok().flatten()
+        }
+    };
+    let (tx, rx) = mpsc::channel::<Msg>();
+    if let Some(hk) = hk {
+        start_hotkey(hk, tx.clone());
+    }
+    let tray_ok = start_tray(tx.clone());
+    drop(tx);
+    if hk.is_none() && !tray_ok {
+        crate::report("Nothing to run: no hotkey and no tray icon.");
+        return ExitCode::from(EXIT_UI);
+    }
+    run_loop(&rx, &exe, !tray_ok)
+}
+
+fn run_loop(rx: &mpsc::Receiver<Msg>, exe: &Path, tray_failed: bool) -> ExitCode {
+    let live = Arc::new(AtomicUsize::new(0));
+    let mut last: Option<Instant> = None;
+    for msg in rx {
+        match msg {
+            Msg::Snip(token) => {
+                let now = Instant::now();
+                let fire = should_fire(last, now);
+                last = Some(now);
+                if !fire {
+                    continue; // the token is dropped here
+                }
+                if live.load(SeqCst) >= MAX_LIVE {
+                    eprintln!("snip: {MAX_LIVE} snips are still running; not starting another");
+                    continue;
+                }
+                let mode: Mode = config::load().default_mode; // re-read, so a config edit applies without a restart
+                let s = Spawn {
+                    args: crate::daemon_args(mode),
+                    token,
+                };
+                if let Err(e) = crate::spawn_exe(exe, s, Some(&live)) {
+                    eprintln!("snip: {e}");
+                }
+            }
+            Msg::HotkeyGone(why) => {
+                eprintln!("snip: hotkey off: {why}");
+                if tray_failed {
+                    return ExitCode::from(EXIT_UI);
+                }
+            }
+            Msg::Quit => return ExitCode::from(EXIT_DONE),
+        }
+    }
+    ExitCode::from(EXIT_DONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("snip-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    }
+    fn hk(s: &str) -> Hotkey {
+        parse_hotkey(s).unwrap().unwrap()
+    }
+
+    #[test]
+    fn app_id_is_valid() {
+        assert!(APP_ID.parse::<ashpd::AppID>().is_ok());
+    }
+
+    #[test]
+    fn hotkey_forms() {
+        let h = hk("Super+Shift+S");
+        assert_eq!(h.portal(), "SHIFT+LOGO+s");
+        assert_eq!(h.x11_mask(), 1 | 64);
+        assert_eq!(h.keysym(), 's' as u32);
+        let h = hk("ctrl+alt+f9");
+        assert_eq!(h.portal(), "CTRL+ALT+F9");
+        assert_eq!(h.x11_mask(), 4 | 8);
+        assert_eq!(h.keysym(), 0xffc6);
+        assert_eq!(hk("Print").portal(), "Print");
+        assert_eq!(hk("Print").keysym(), 0xff61);
+        assert_eq!(hk("F12").portal(), "F12");
+        assert_eq!(hk("Control+Logo+1").portal(), "CTRL+LOGO+1");
+        assert_eq!(parse_hotkey(""), Ok(None));
+    }
+
+    #[test]
+    fn hotkey_errors_are_fixed_and_do_not_echo() {
+        for bad in [
+            "S",
+            "Ctrl+",
+            "Ctrl+Shift",
+            "Ctrl+Ctrl+S",
+            "Hyper+S",
+            "Win+S",
+            "Ctrl+Enter",
+            "Ctrl+é",
+            "Ctrl+F0",
+            "Ctrl+F13",
+            "Ctrl+F01",
+            "Ctrl+S+A",
+            "S+Ctrl",
+            "+",
+            "Ctrl++S",
+            "1",
+        ] {
+            assert!(parse_hotkey(bad).is_err(), "{bad}");
+        }
+        let big = format!("Ctrl+{}", "x".repeat(10_000));
+        let e = parse_hotkey(&big).unwrap_err();
+        assert!(e.len() <= 80 && !e.contains("xxx"));
+    }
+
+    #[test]
+    fn lock_path_order() {
+        let s = |v: &str| Some(OsString::from(v));
+        let rt = Some(PathBuf::from("/run/user/1"));
+        assert_eq!(
+            lock_path(rt, s("/st"), s("/h")),
+            Some(PathBuf::from("/run/user/1/snip-daemon.lock"))
+        );
+        assert_eq!(
+            lock_path(None, s("/st"), s("/h")),
+            Some(PathBuf::from("/st/snip/daemon.lock"))
+        );
+        assert_eq!(
+            lock_path(None, s("rel"), s("/h")),
+            Some(PathBuf::from("/h/.local/state/snip/daemon.lock"))
+        );
+        assert_eq!(
+            lock_path(None, None, s("/h")),
+            Some(PathBuf::from("/h/.local/state/snip/daemon.lock"))
+        );
+        assert_eq!(lock_path(None, None, None), None);
+        assert_eq!(lock_path(None, s(""), s("rel")), None);
+    }
+
+    #[test]
+    fn private_dir_checks() {
+        let uid = my_uid().unwrap();
+        let d = tmp("private");
+        let meta = |p: &Path| std::fs::symlink_metadata(p).unwrap();
+        chmod(&d, 0o700);
+        assert!(private_dir(&meta(&d), uid));
+        assert!(!private_dir(&meta(&d), uid + 1));
+        chmod(&d, 0o755); // readable by others is fine for the state folder
+        assert!(private_dir(&meta(&d), uid));
+        chmod(&d, 0o777);
+        assert!(!private_dir(&meta(&d), uid));
+        chmod(&d, 0o770);
+        assert!(!private_dir(&meta(&d), uid));
+        chmod(&d, 0o707);
+        assert!(
+            !private_dir(&meta(&d), uid),
+            "0o707 has the other-write bit"
+        );
+    }
+
+    #[test]
+    fn runtime_dir_checks() {
+        let uid = my_uid().unwrap();
+        let d = tmp("rt");
+        chmod(&d, 0o700);
+        assert!(runtime_dir_ok(&d, uid));
+        assert!(!runtime_dir_ok(&d, uid + 1));
+        chmod(&d, 0o750);
+        assert!(!runtime_dir_ok(&d, uid));
+        chmod(&d, 0o777);
+        assert!(!runtime_dir_ok(&d, uid));
+        assert!(!runtime_dir_ok(Path::new("relative"), uid));
+        assert!(!runtime_dir_ok(&d.join("missing"), uid));
+    }
+
+    #[test]
+    fn private_dir_rejects_symlink() {
+        let uid = my_uid().unwrap();
+        let d = tmp("link");
+        let real = d.join("real");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, d.join("l")).unwrap();
+        assert!(!private_dir(
+            &std::fs::symlink_metadata(d.join("l")).unwrap(),
+            uid
+        ));
+    }
+
+    #[test]
+    fn take_lock_exclusive_and_modes() {
+        let d = tmp("lock");
+        let p = d.join("snip").join("daemon.lock");
+        let first = take_lock(&p, true).unwrap();
+        assert!(first.is_some());
+        assert!(take_lock(&p, true).unwrap().is_none());
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().mode() & 0o777;
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(mode(p.parent().unwrap()), 0o700);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
+        drop(first);
+        assert!(take_lock(&p, true).unwrap().is_some());
+    }
+
+    #[test]
+    fn take_lock_refuses_open_or_linked_folder() {
+        let d = tmp("badlock");
+        let open = d.join("snip");
+        std::fs::create_dir(&open).unwrap();
+        chmod(&open, 0o777);
+        assert!(take_lock(&open.join("daemon.lock"), true).is_err());
+        assert_eq!(
+            std::fs::metadata(&open).unwrap().mode() & 0o777,
+            0o777,
+            "no chmod"
+        );
+        let real = d.join("real");
+        std::fs::create_dir(&real).unwrap();
+        symlink(&real, d.join("linked")).unwrap();
+        assert!(take_lock(&d.join("linked").join("daemon.lock"), true).is_err());
+    }
+
+    #[test]
+    fn quiet_period() {
+        let t0 = Instant::now();
+        assert!(should_fire(None, t0));
+        // A key held for 2 s with a repeat every 40 ms, `last` updated on every event: exactly one fire.
+        let (mut last, mut fires) = (None, 0);
+        for i in 0..50 {
+            let now = t0 + Duration::from_millis(40 * i);
+            fires += should_fire(last, now) as u32;
+            last = Some(now);
+        }
+        assert_eq!(fires, 1);
+        assert!(should_fire(
+            last,
+            last.unwrap() + Duration::from_millis(1100)
+        ));
+        assert!(!should_fire(
+            last,
+            last.unwrap() + Duration::from_millis(900)
+        ));
+    }
 }
