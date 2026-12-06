@@ -21,7 +21,17 @@ use std::time::{Duration, Instant};
 const NO_X264: &str =
     "Recording needs the x264 encoder: sudo apt install gstreamer1.0-plugins-ugly";
 /// Measured cheapest (build-m6.md): ultrafast on one thread, about a quarter of the encoder CPU of veryfast on two.
+/// S2 (pending): `superfast` is variant D if the scrolling-text recording shows blocking.
 const ENCODER: &str = "x264enc speed-preset=ultrafast tune=zerolatency threads=1 key-int-max=60 pass=qual quantizer=21";
+// The Wayland source head, one piece per S2 variant so the winner is a one-line switch. Now variant B: exactly what
+// GNOME's own recorder does (no videorate; mutter itself sends at most 30 fps), a plain queue before the encoder.
+// A (old M6): PW_PROPS without do-timestamp/resend-last, PW_RATE = "video/x-raw ! videorate drop-only=true max-rate=30"
+// (and add `videorate` to the element check), PW_CONVERT = "videoconvert". B2: QUEUE = "queue max-size-buffers=2
+// leaky=downstream". C: add `always-copy=true` to PW_PROPS.
+const PW_PROPS: &str = "do-timestamp=true resend-last=true keepalive-time=1000 on-disconnect=eos";
+const PW_RATE: &str = "video/x-raw,max-framerate=30/1";
+const PW_CONVERT: &str = "videoconvert chroma-mode=none dither=none matrix-mode=output-only";
+const QUEUE: &str = "queue";
 const INSTALL: &str = "Recording needs: sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly";
 pub const CANCELLED: &str = "Recording cancelled";
 const MISMATCH: &str = "Share the screen that has the selected area, then try again";
@@ -40,6 +50,25 @@ const TOKEN_MAX: u64 = 4096;
 const MAX_RECORDING: Duration = Duration::from_secs(4 * 3600);
 const PW_BUFFERS: u32 = 864_000;
 const X11_BUFFERS: u32 = 432_000;
+/// pulsesrc buffers are `latency-time` long (set to 10 ms below), so this is 4 h. The portal's session is the live
+/// limit; this is the backstop that ends the audio branch (mp4mux only finishes when every pad has ended) if snip dies.
+/// The server may enlarge the segment (`actual-latency-time`, logged by the S3 probe): not verified, resize after S3.
+const AUDIO_BUFFERS: u32 = 1_440_000;
+/// Gap between the bar and the recorded area, in X px.
+const BAR_GAP: u32 = 8;
+
+/// What to record besides the screen. Both off by default, never remembered (consent is per recording).
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Audio {
+    pub mic: bool,
+    pub sys: bool,
+}
+
+impl Audio {
+    fn any(self) -> bool {
+        self.mic || self.sys
+    }
+}
 
 /// Where the frames come from. `Wayland.node` is filled in after the portal answers.
 #[derive(Clone, Copy, PartialEq)]
@@ -99,21 +128,79 @@ fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
     Some([l, t, r, b])
 }
 
+/// The audio chains (empty if both are off), each ending in `mux.`; they come before the video chain in the
+/// gst-launch line and refer forward to `mux` and `mix`. pulsesrc takes the Settings defaults through fixed device
+/// literals (S13): no device name from the user or the server reaches argv.
+fn audio_branch(src: Source, a: Audio) -> String {
+    const CONV: &str =
+        "audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2";
+    const ENC: &str = "audioconvert ! voaacenc bitrate=128000 ! queue ! mux.";
+    let one = |mic: bool| match src {
+        #[cfg(test)]
+        Source::Test => format!(
+            "audiotestsrc is-live=true freq={} samplesperbuffer=480 num-buffers={AUDIO_BUFFERS}",
+            if mic { 440 } else { 880 }
+        ),
+        _ => format!(
+            "pulsesrc device=@DEFAULT_{}@ latency-time=10000 num-buffers={AUDIO_BUFFERS}",
+            if mic { "SOURCE" } else { "MONITOR" }
+        ),
+    };
+    match (a.mic, a.sys) {
+        (false, false) => String::new(),
+        (true, true) => format!(
+            "{m} ! {CONV} ! mix. {s} ! {CONV} ! mix. audiomixer name=mix ! {ENC} ",
+            m = one(true),
+            s = one(false)
+        ),
+        (mic, _) => format!("{} ! {CONV} ! {ENC} ", one(mic)),
+    }
+}
+
+/// Elements the pipeline needs, besides x264enc (own message) and `queue` (core GStreamer).
+fn needed_elements(src: Source, a: Audio) -> Vec<&'static str> {
+    let mut v = vec![
+        src.element(),
+        "videoconvert",
+        "h264parse",
+        "mp4mux",
+        "fdsink",
+    ];
+    if matches!(src, Source::Wayland { .. }) {
+        v.extend(["videoscale", "videocrop"]);
+    }
+    if a.any() {
+        v.extend([
+            match src {
+                #[cfg(test)]
+                Source::Test => "audiotestsrc",
+                _ => "pulsesrc",
+            },
+            "audioconvert",
+            "audioresample",
+            "voaacenc",
+        ]);
+    }
+    if a.mic && a.sys {
+        v.push("audiomixer");
+    }
+    v
+}
+
 /// The gst-launch arguments after `-q -e`. Every token is a fixed word or a number we computed: no user string
 /// (S13), none starts with `-`. None = degenerate area.
-fn pipeline(src: Source, rect: PxRect, mon: MonRect) -> Option<Vec<String>> {
+fn pipeline(src: Source, rect: PxRect, mon: MonRect, audio: Audio) -> Option<Vec<String>> {
     let head = match src {
-        // fd=0 is the portal's PipeWire remote. The bare `video/x-raw` keeps DMA-BUF away from the CPU elements.
-        // The frame is physical px like `mon` (the compositor-logical size from the portal is not used), so the
-        // videoscale is a no-op unless the sizes differ.
+        // fd=0 is the portal's PipeWire remote. The caps right after the source keep DMA-BUF away from the CPU
+        // elements. The frame is physical px like `mon` (the compositor-logical size from the portal is not used),
+        // so the videoscale is a no-op unless the sizes differ.
         Source::Wayland { node } => {
             let [l, t, r, b] = crop_for_stream(rect, mon)?;
             format!(
-                "pipewiresrc fd=0 path={node} keepalive-time=1000 on-disconnect=eos num-buffers={PW_BUFFERS} ! video/x-raw \
-                 ! videorate drop-only=true max-rate=30 \
+                "pipewiresrc fd=0 path={node} {PW_PROPS} num-buffers={PW_BUFFERS} ! {PW_RATE} \
                  ! videoscale ! video/x-raw,width={},height={},pixel-aspect-ratio=1/1 \
                  ! videocrop left={l} top={t} right={r} bottom={b} \
-                 ! videoconvert ! video/x-raw,format=I420",
+                 ! {PW_CONVERT} ! video/x-raw,format=I420",
                 mon.w, mon.h
             )
         }
@@ -138,16 +225,21 @@ fn pipeline(src: Source, rect: PxRect, mon: MonRect) -> Option<Vec<String>> {
     };
     // mp4mux: a plain MP4 after a clean stop (moov last) needs a seekable output; the file on fd 1 is one. After a
     // SIGKILL it is still readable to the last fragment.
+    // With audio the video chain ends in `mux.` and the muxer is a named chain of its own.
+    let audio_chains = audio_branch(src, audio);
+    let (join, mux) = if audio.any() {
+        (" ! queue ! mux. ", "mp4mux name=mux")
+    } else {
+        (" ! ", "mp4mux")
+    };
     let all = format!(
-        "{head} ! {ENCODER} ! h264parse ! mp4mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! fdsink fd=1"
+        "{audio_chains}{head} ! {QUEUE} ! {ENCODER} ! h264parse{join}{mux} fragment-duration=1000 fragment-mode=first-moov-then-finalise ! fdsink fd=1"
     );
     Some(all.split_whitespace().map(String::from).collect())
 }
 
 /// The portal reports the stream size in compositor-logical px, optional and rounded, so only the aspect ratio can
-/// be compared with the monitor in screenshot px (1 % tolerance).
-/// Shortcut: two monitors of the same aspect are not told apart; use `position()` with xdg-output if recording
-/// across monitors ever matters.
+/// be compared with the monitor in screenshot px (1 % tolerance). `position_matches` adds the position.
 fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
     let (sw, sh) = (i64::from(stream.0), i64::from(stream.1));
     let (mw, mh) = (i64::from(mon.w), i64::from(mon.h));
@@ -156,6 +248,109 @@ fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
     }
     let close = |a: i64, b: i64| (a - b).abs() * 100 <= a.max(b);
     close(sw * mh, mw * sh)
+}
+
+/// Is the portal's stream the monitor we cut from?
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shared {
+    Yes,
+    /// No position from the portal, and another monitor has the same aspect: cannot tell.
+    Ambiguous,
+    No,
+}
+
+/// `pos` and `size` are the stream's compositor-logical position and size; `mon` and `all` are RandR rects in X px.
+/// The aspect must match. With a position, `mon` (relative to the top-left of all monitors) divided by the single
+/// scale `mon.w / size.w` must land within 2 px of it; a mixed-scale layout can fail that check, which refuses (fails
+/// closed), and a logical origin that is not the top-left corner is not verified either. Without a position only the
+/// aspect is known: that is `Yes` only if no other monitor has the same aspect.
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+fn position_matches(
+    pos: Option<(i32, i32)>,
+    size: (i32, i32),
+    mon: MonRect,
+    all: &[MonRect],
+) -> Shared {
+    if !aspect_matches(size, mon) {
+        return Shared::No;
+    }
+    let Some((px, py)) = pos else {
+        let twin = all.iter().any(|m| *m != mon && aspect_matches(size, *m));
+        return if twin { Shared::Ambiguous } else { Shared::Yes };
+    };
+    let scale = f64::from(mon.w) / f64::from(size.0); // aspect_matches ruled out size <= 0
+    let origin = |f: fn(&MonRect) -> u32, own: u32| all.iter().map(f).min().unwrap_or(own);
+    let near = |phys: u32, org: u32, p: i32| {
+        ((f64::from(phys) - f64::from(org)) / scale - f64::from(p)).abs() <= 2.0
+    };
+    let (ox, oy) = (origin(|m| m.x, mon.x), origin(|m| m.y, mon.y));
+    if near(mon.x, ox, px) && near(mon.y, oy, py) {
+        Shared::Yes
+    } else {
+        Shared::No
+    }
+}
+
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Next {
+    /// Record and keep the restore token.
+    Store,
+    /// Record, but never store the token (the grant may be for the other monitor).
+    RecordUnstored,
+    /// The token was used and cannot be trusted: delete it and ask again without it.
+    AskAgain,
+    Refuse,
+}
+
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+fn next_step(check: Shared, token_used: bool) -> Next {
+    match (check, token_used) {
+        (Shared::Yes, _) => Next::Store,
+        (Shared::Ambiguous, true) => Next::AskAgain,
+        (Shared::Ambiguous, false) => Next::RecordUnstored,
+        (Shared::No, _) => Next::Refuse,
+    }
+}
+
+/// Where the floating bar goes: top-left in X px and whether it ends up inside the recorded area (so it is in the
+/// video). Centred on the area, `BAR_GAP` above it if that fits on the monitor, else below, else inside its top
+/// edge; always clamped to the monitor. Checked in u64, so no overflow at the u32 edge. The caller divides by the
+/// pixels-per-point for `OuterPosition`.
+#[allow(dead_code)] // used by the bar UI
+pub fn bar_place(area: PxRect, mon: MonRect, bar: (u32, u32)) -> (u32, u32, bool) {
+    let u = |v: u32| u64::from(v);
+    let (bw, bh, gap) = (u(bar.0), u(bar.1), u64::from(BAR_GAP));
+    let (mx, my, mr, mb) = (u(mon.x), u(mon.y), u(mon.x) + u(mon.w), u(mon.y) + u(mon.h));
+    let fit = |v: u64, lo: u64, hi: u64, len: u64| v.min(hi.saturating_sub(len)).max(lo);
+    let x = fit(
+        (u(area.x) + u(area.w) / 2).saturating_sub(bw / 2),
+        mx,
+        mr,
+        bw,
+    );
+    let above = u(area.y).checked_sub(bh + gap).filter(|y| *y >= my);
+    let below = Some(u(area.y) + u(area.h) + gap).filter(|y| y + bh <= mb);
+    let (y, in_video) = match above.or(below) {
+        Some(y) => (y, false),
+        None => (fit(u(area.y), my, mb, bh), true),
+    };
+    let px = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    (px(x), px(y), in_video)
+}
+
+/// The child's only environment variable when audio is on: libpulse finds `pulse/native` through it. Absolute, a
+/// directory, ours and closed to group and others, else None (the caller refuses audio). Same rule as the daemon's
+/// private `runtime_dir_ok`.
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+fn audio_env(rt: Option<OsString>, uid: u32) -> Option<(&'static str, OsString)> {
+    rt.filter(|d| {
+        let d = Path::new(d);
+        d.is_absolute()
+            && fs::metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+    })
+    .map(|d| ("XDG_RUNTIME_DIR", d))
 }
 
 /// ".mp4" is appended unless the extension is already mp4 (any case); the bool says it was. An appended name that
@@ -237,15 +432,41 @@ fn outcome(
 
 // ---- restore token (S4) ----------------------------------------------------------------------------------------
 
-/// `<state>/snip/screencast.token`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
-fn token_path(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+/// `<state>/snip`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
+fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = crate::config::abs(state)
         .or_else(|| crate::config::abs(home).map(|h| h.join(".local/state")))?;
-    Some(base.join("snip").join("screencast.token"))
+    Some(base.join("snip"))
 }
 
-fn env_token_path() -> Option<PathBuf> {
-    token_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+/// `<state>/snip/screencast-<i>.token`: a restore token grants one monitor, so each monitor has its own file.
+fn token_path(
+    state: Option<OsString>,
+    home: Option<OsString>,
+    mon_index: usize,
+) -> Option<PathBuf> {
+    Some(snip_state_dir(state, home)?.join(format!("screencast-{mon_index}.token")))
+}
+
+/// The pre-M6.1 single token: it may name any monitor, so it is never used again and is deleted.
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+fn old_token_path(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    Some(snip_state_dir(state, home)?.join("screencast.token"))
+}
+
+fn env_token_path(mon_index: usize) -> Option<PathBuf> {
+    token_path(
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+        mon_index,
+    )
+}
+
+#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
+fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
+    if let Some(p) = old_token_path(state, home) {
+        let _ = fs::remove_file(p); // a symlink is removed itself, never its target
+    }
 }
 
 /// The saved restore token, only if the file is ours, private, small and plain ASCII. Anything else is deleted.
@@ -452,12 +673,9 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .ok_or(INSTALL)?;
     let has = |n: &str| has_element(&listing, n);
-    let common = ["videoconvert", "h264parse", "mp4mux", "fdsink"];
-    let wayland_only = ["videorate", "videoscale", "videocrop"];
-    let missing = |names: &[&str]| names.iter().any(|n| !has(n));
-    if !has(job.src.element())
-        || missing(&common)
-        || (matches!(job.src, Source::Wayland { .. }) && missing(&wayland_only))
+    if needed_elements(job.src, Audio::default())
+        .iter()
+        .any(|n| !has(n))
     {
         return Err(INSTALL.into());
     }
@@ -467,7 +685,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     // 2. Wayland: the portal (the GNOME picker on first use), then the stream must be the screen we cut from.
     let (mut src, mut cast) = (job.src, None);
     if matches!(job.src, Source::Wayland { .. }) {
-        let tp = env_token_path();
+        let tp = env_token_path(0); // TODO(next commit): the monitor index
         let token = tp.as_deref().and_then(read_token);
         let c = crate::platform::screencast(token.as_deref()).map_err(|e| match e {
             crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
@@ -489,7 +707,8 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     if job.cancel.load(SeqCst) {
         return Err(CANCELLED.into());
     }
-    let toks = pipeline(src, job.rect, job.mon).ok_or("The selected area is too small")?;
+    let toks = pipeline(src, job.rect, job.mon, Audio::default())
+        .ok_or("The selected area is too small")?;
     let out = open_output(&job.path, job.appended)?;
     let keep = out.try_clone().map_err(|e| {
         empty_cleanup(&out, &job.path);
@@ -905,33 +1124,158 @@ mod tests {
         assert_eq!(crop_for_stream(r(0, 0, 4, 4), m(u32::MAX, 0, 4, 4)), None);
     }
 
+    const NO_AUDIO: Audio = Audio {
+        mic: false,
+        sys: false,
+    };
+    const MIC: Audio = Audio {
+        mic: true,
+        sys: false,
+    };
+    const SYS: Audio = Audio {
+        mic: false,
+        sys: true,
+    };
+    const BOTH: Audio = Audio {
+        mic: true,
+        sys: true,
+    };
+
+    /// `@` is allowed only in the two exact device literals, never as a general character.
+    fn token_ok(t: &str) -> bool {
+        matches!(t, "device=@DEFAULT_SOURCE@" | "device=@DEFAULT_MONITOR@")
+            || t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_=/,.:!+-".contains(c))
+    }
+
+    #[test]
+    fn pipeline_audio_branches() {
+        let mon = m(0, 0, 1920, 1080);
+        let wl = |a| pipeline(Source::Wayland { node: 7 }, r(0, 0, 640, 480), mon, a).unwrap();
+        let count = |t: &[String], w: &str| t.iter().filter(|x| x.as_str() == w).count();
+        // No audio: nothing audio-shaped, the muxer is not named.
+        let t = wl(NO_AUDIO);
+        for w in ["pulsesrc", "audiomixer", "voaacenc", "mux."] {
+            assert_eq!(count(&t, w), 0, "{w} without audio");
+        }
+        // Mic only: one pulsesrc on the default source, no mixer.
+        let t = wl(MIC);
+        assert_eq!(count(&t, "pulsesrc"), 1);
+        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
+        assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 0);
+        assert_eq!(count(&t, "audiomixer"), 0);
+        // System only: the default sink's monitor.
+        let t = wl(SYS);
+        assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 1);
+        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 0);
+        // Both: two sources into the mixer, one encoder, both chains end in the named muxer.
+        let t = wl(BOTH);
+        assert_eq!(count(&t, "pulsesrc"), 2);
+        assert_eq!(count(&t, "audiomixer"), 1);
+        assert!(t.contains(&"name=mix".to_string()));
+        assert_eq!(count(&t, "mix."), 2);
+        assert_eq!(count(&t, "voaacenc"), 1);
+        assert_eq!(count(&t, "mux."), 2, "audio and video chains end in mux.");
+        assert!(t.contains(&"name=mux".to_string()));
+        for a in [MIC, SYS, BOTH] {
+            let t = wl(a);
+            // 10 ms segments are set explicitly and every source is capped; 48 kHz stereo AAC.
+            assert_eq!(count(&t, "latency-time=10000"), count(&t, "pulsesrc"));
+            let cap = format!("num-buffers={AUDIO_BUFFERS}");
+            assert_eq!(count(&t, &cap), count(&t, "pulsesrc"));
+            assert!(t.contains(&"audio/x-raw,rate=48000,channels=2".to_string()));
+            // The named muxer chain comes last, after the video chain's `mux.`.
+            let v = t.iter().rposition(|x| x == "mux.").unwrap();
+            assert_eq!(t[v + 1], "mp4mux");
+            // No two `!` side by side, none first or last.
+            let n = t.len();
+            assert!(t.iter().enumerate().all(
+                |(i, x)| x != "!" || (i > 0 && i + 1 < n && t[i + 1] != "!" && t[i - 1] != "!")
+            ));
+        }
+        // The same fixed words on X11.
+        let t = pipeline(Source::X11, r(0, 0, 64, 64), mon, MIC).unwrap();
+        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
+    }
+
+    #[test]
+    fn every_pipeline_element_is_checked() {
+        // Elements named in the line (chain starts and the word after `!`) are what launch() checks, plus
+        // x264enc (own message) and queue (core).
+        let mon = m(0, 0, 1920, 1080);
+        for audio in [NO_AUDIO, MIC, SYS, BOTH] {
+            for src in [Source::Wayland { node: 1 }, Source::X11, Source::Test] {
+                let t = pipeline(src, r(0, 0, 640, 480), mon, audio).unwrap();
+                let named: Vec<&String> = t
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, x)| {
+                        let starts = *i == 0 || t[i - 1] == "!" || t[i - 1].ends_with('.');
+                        starts && !x.contains(['/', '=', '.']) && *x != "!"
+                    })
+                    .map(|(_, x)| x)
+                    .collect();
+                let need = needed_elements(src, audio);
+                for e in &named {
+                    assert!(
+                        need.contains(&e.as_str()) || ["x264enc", "queue"].contains(&e.as_str()),
+                        "{e} is in the pipeline but not checked"
+                    );
+                }
+                for e in &need {
+                    assert!(t.contains(&e.to_string()), "{e} is checked but not used");
+                }
+            }
+        }
+    }
+
     #[test]
     fn pipeline_tokens_are_fixed() {
-        let ok = |t: &str| {
-            t.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_=/,.:!+-".contains(c))
-        };
         let mon = m(0, 0, 1920, 1080);
-        for (src, rect) in [
-            (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
-            (Source::X11, r(10, 20, 321, 241)),
-            (Source::Test, r(0, 0, 4, 4)),
-        ] {
-            let t = pipeline(src, rect, mon).unwrap();
-            assert!(t.iter().all(|x| ok(x)), "bad token in {t:?}");
-            assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
-            assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
+        for audio in [NO_AUDIO, MIC, SYS, BOTH] {
+            for (src, rect) in [
+                (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
+                (Source::X11, r(10, 20, 321, 241)),
+                (Source::Test, r(0, 0, 4, 4)),
+            ] {
+                let t = pipeline(src, rect, mon, audio).unwrap();
+                assert!(t.iter().all(|x| token_ok(x)), "bad token in {t:?}");
+                assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
+                assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
+            }
         }
-        let t = pipeline(Source::Wayland { node: 42 }, r(10, 20, 801, 601), mon).unwrap();
+        // `@` is no general character: only the two exact literals pass.
+        assert!(!token_ok("device=@OTHER@") && !token_ok("@x") && !token_ok("a@b"));
+        let t = pipeline(
+            Source::Wayland { node: 42 },
+            r(10, 20, 801, 601),
+            mon,
+            NO_AUDIO,
+        )
+        .unwrap();
         assert_eq!(t[..3], ["pipewiresrc", "fd=0", "path=42"]);
         assert!(t.contains(&format!("num-buffers={PW_BUFFERS}")));
+        // GNOME-aligned head: timestamps from the stream, frame cap from mutter, no videorate, plain queue.
+        for w in [
+            "do-timestamp=true",
+            "resend-last=true",
+            "keepalive-time=1000",
+            "on-disconnect=eos",
+            "matrix-mode=output-only",
+        ] {
+            assert!(t.contains(&w.to_string()), "{w} missing");
+        }
+        assert!(!t.contains(&"videorate".to_string()));
         let i = t.iter().position(|x| x == "num-buffers=864000").unwrap();
         assert_eq!(
             t[i + 1..i + 3],
-            ["!", "video/x-raw"],
-            "bare caps right after the source"
+            ["!", "video/x-raw,max-framerate=30/1"],
+            "frame-cap caps right after the source"
         );
+        let q = t.iter().position(|x| x == "queue").unwrap();
+        assert_eq!(t[q + 1..q + 3], ["!", "x264enc"]);
         assert!(t.contains(&"fragment-mode=first-moov-then-finalise".to_string()));
+        assert!(!t.contains(&"mux.".to_string()) && !t.contains(&"name=mux".to_string()));
         // Even crop out of the physical frame: 800x600 at (10, 20) of 1920x1080.
         assert!(t.contains(&"videocrop".to_string()));
         for w in [
@@ -945,16 +1289,143 @@ mod tests {
             assert!(t.iter().any(|x| x.contains(w)), "{w} missing");
         }
         // X11, odd area: floored to even, end = start + size - 1.
-        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon).unwrap();
+        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, NO_AUDIO).unwrap();
         assert!(t.contains(&"endx=329".into()) && t.contains(&"endy=259".into()));
         assert!(t.contains(&format!("num-buffers={X11_BUFFERS}")));
         // Degenerate areas.
-        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon), None);
+        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon, NO_AUDIO), None);
         assert_eq!(
-            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon),
+            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon, MIC),
             None
         );
-        assert_eq!(pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon), None);
+        assert_eq!(
+            pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon, BOTH),
+            None
+        );
+    }
+
+    #[test]
+    fn position_rules() {
+        let a = m(0, 0, 1920, 1080);
+        let b = m(1920, 0, 1920, 1080); // same aspect, to the right
+        let c = m(0, 1080, 1080, 1920); // portrait, below
+        let all = [a, b, c];
+        let sz = (1536, 864); // scale 1.25
+        // Right monitor at the right place; the same-aspect neighbour at another x is refused.
+        assert_eq!(position_matches(Some((0, 0)), sz, a, &all), Shared::Yes);
+        assert_eq!(position_matches(Some((1536, 0)), sz, b, &all), Shared::Yes);
+        assert_eq!(position_matches(Some((1536, 0)), sz, a, &all), Shared::No);
+        assert_eq!(position_matches(Some((0, 0)), sz, b, &all), Shared::No);
+        assert_eq!(
+            position_matches(Some((1535, 1)), sz, b, &all),
+            Shared::Yes,
+            "2 px slack"
+        );
+        assert_eq!(position_matches(Some((1530, 0)), sz, b, &all), Shared::No);
+        // Wrong aspect is refused with or without a position; so is a bad size.
+        assert_eq!(
+            position_matches(Some((0, 0)), (864, 1536), a, &all),
+            Shared::No
+        );
+        assert_eq!(position_matches(None, (864, 1536), a, &all), Shared::No);
+        assert_eq!(position_matches(Some((0, 0)), (0, 0), a, &all), Shared::No);
+        // No position: ambiguous while another monitor has the same aspect, fine when it is alone in its aspect.
+        assert_eq!(position_matches(None, sz, a, &all), Shared::Ambiguous);
+        assert_eq!(position_matches(None, sz, b, &all), Shared::Ambiguous);
+        assert_eq!(position_matches(None, sz, a, &[a, c]), Shared::Yes);
+        assert_eq!(position_matches(None, sz, a, &[a]), Shared::Yes);
+        assert_eq!(position_matches(None, sz, a, &[]), Shared::Yes);
+        // Scale 1.75 (rounded logical size), second monitor at logical x 1097.
+        assert_eq!(
+            position_matches(Some((1097, 0)), (1097, 617), b, &[a, b]),
+            Shared::Yes
+        );
+        // The grant is trusted only on a clear Yes: ambiguous with a token asks again, without one it never stores.
+        assert_eq!(next_step(Shared::Yes, true), Next::Store);
+        assert_eq!(next_step(Shared::Yes, false), Next::Store);
+        assert_eq!(next_step(Shared::Ambiguous, true), Next::AskAgain);
+        assert_eq!(next_step(Shared::Ambiguous, false), Next::RecordUnstored);
+        assert_eq!(next_step(Shared::No, true), Next::Refuse);
+        assert_eq!(next_step(Shared::No, false), Next::Refuse);
+    }
+
+    #[test]
+    fn bar_placement() {
+        let mon = m(0, 0, 1920, 1080);
+        let bar = (300, 48);
+        // Room above: centred, 8 px above the area.
+        assert_eq!(
+            bar_place(r(800, 400, 400, 300), mon, bar),
+            (850, 344, false)
+        );
+        // No room above (area at the top): below, 8 px under it.
+        assert_eq!(bar_place(r(800, 20, 400, 300), mon, bar), (850, 328, false));
+        // Exactly fitting above (gap included) still goes above.
+        assert_eq!(bar_place(r(800, 56, 400, 300), mon, bar), (850, 0, false));
+        assert_eq!(bar_place(r(800, 55, 400, 300), mon, bar), (850, 363, false));
+        // No room above or below: inside the top edge, flagged as in the video.
+        assert_eq!(bar_place(r(800, 20, 400, 1040), mon, bar), (850, 20, true));
+        // Full monitor: always in the video, at the top.
+        assert_eq!(bar_place(r(0, 0, 1920, 1080), mon, bar), (810, 0, true));
+        // Clamped at the left and right edge.
+        assert_eq!(bar_place(r(0, 400, 100, 100), mon, bar), (0, 344, false));
+        assert_eq!(
+            bar_place(r(1820, 400, 100, 100), mon, bar),
+            (1620, 344, false)
+        );
+        // On a second monitor everything is relative to that monitor.
+        let m2 = m(1920, 100, 1280, 720);
+        assert_eq!(
+            bar_place(r(2000, 300, 200, 200), m2, bar),
+            (1950, 244, false)
+        );
+        assert_eq!(
+            bar_place(r(2000, 110, 200, 200), m2, bar),
+            (1950, 318, false)
+        );
+        // A bar wider than the monitor sits at its left edge, no panic.
+        assert_eq!(
+            bar_place(r(10, 400, 100, 100), m(0, 0, 200, 1080), (300, 48)),
+            (0, 344, false)
+        );
+        // Checked math at the u32 edge: no overflow, no panic, result inside u32.
+        let far = m(u32::MAX - 100, u32::MAX - 100, 100, 100);
+        let _ = bar_place(
+            r(u32::MAX - 50, u32::MAX - 50, 40, 40),
+            far,
+            (u32::MAX, u32::MAX),
+        );
+        let _ = bar_place(r(u32::MAX, u32::MAX, u32::MAX, u32::MAX), far, (10, 10));
+        assert_eq!(
+            bar_place(r(0, 0, 10, 10), m(0, 0, 0, 0), (0, 0)),
+            (0, 0, true)
+        );
+    }
+
+    #[test]
+    fn audio_env_rules() {
+        let uid = child::my_uid().unwrap();
+        let d = tmp("rt");
+        let o = |p: &Path| Some(p.as_os_str().to_owned());
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            audio_env(o(&d), uid),
+            Some(("XDG_RUNTIME_DIR", d.clone().into_os_string()))
+        );
+        // Group or others can enter: refused (a 0755 runtime dir is not private).
+        for mode in [0o755, 0o710, 0o701] {
+            fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(audio_env(o(&d), uid), None, "mode {mode:o}");
+        }
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        // Not ours, relative, missing, a file, unset.
+        assert_eq!(audio_env(o(&d), uid.wrapping_add(1)), None);
+        assert_eq!(audio_env(Some("run/user/1".into()), uid), None);
+        assert_eq!(audio_env(o(&d.join("nope")), uid), None);
+        fs::write(d.join("f"), b"x").unwrap();
+        assert_eq!(audio_env(o(&d.join("f")), uid), None);
+        assert_eq!(audio_env(None, uid), None);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -1065,15 +1536,46 @@ mod tests {
     fn token_path_order() {
         let o = |s: &str| Some(OsString::from(s));
         assert_eq!(
-            token_path(o("/st"), o("/h")),
-            Some("/st/snip/screencast.token".into())
+            token_path(o("/st"), o("/h"), 0),
+            Some("/st/snip/screencast-0.token".into())
         );
         assert_eq!(
-            token_path(o("rel"), o("/h")),
-            Some("/h/.local/state/snip/screencast.token".into())
+            token_path(o("rel"), o("/h"), 2),
+            Some("/h/.local/state/snip/screencast-2.token".into())
         );
-        assert_eq!(token_path(None, None), None);
-        assert_eq!(token_path(o("rel"), o("rel")), None);
+        assert_eq!(token_path(None, None, 0), None);
+        assert_eq!(token_path(o("rel"), o("rel"), 0), None);
+        // One file per monitor, and never the old single-token name.
+        assert_ne!(token_path(o("/st"), None, 0), token_path(o("/st"), None, 1));
+        assert_eq!(
+            old_token_path(o("/st"), None),
+            Some("/st/snip/screencast.token".into())
+        );
+    }
+
+    #[test]
+    fn old_token_is_deleted() {
+        let base = tmp("oldtok");
+        let dir = base.join("snip");
+        fs::create_dir_all(&dir).unwrap();
+        let (old, new, other) = (
+            dir.join("screencast.token"),
+            dir.join("screencast-0.token"),
+            base.join("keep"),
+        );
+        for f in [&old, &new, &other] {
+            fs::write(f, "tok").unwrap();
+        }
+        let st = Some(base.clone().into_os_string());
+        remove_old_token(st.clone(), None);
+        assert!(!old.exists() && new.exists() && other.exists());
+        // A symlink is removed itself, never its target.
+        std::os::unix::fs::symlink(&other, &old).unwrap();
+        remove_old_token(st.clone(), None);
+        assert!(!old.exists() && other.exists());
+        remove_old_token(st, None); // already gone: fine
+        remove_old_token(None, None);
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
