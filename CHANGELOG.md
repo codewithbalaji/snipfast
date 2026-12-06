@@ -4,7 +4,7 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-12-06
+## [0.1.1] - 2026-12-07
 
 ### Changed
 
