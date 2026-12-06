@@ -365,7 +365,9 @@ impl EditorState {
 
     fn set_text_done(&mut self, crop: Option<PxRect>, res: Found) {
         self.ocr.done = Some((crop, res));
-        if let Some(s) = self.text_summary() {
+        if self.tool == Tool::Text
+            && let Some(s) = self.text_summary()
+        {
             self.status = s;
         }
     }
@@ -590,8 +592,7 @@ fn text_canvas(
     resp: &egui::Response,
     shown: Rect,
     area: PxRect,
-    clip: &mut Clip,
-    cfg: &Config,
+    copy: Option<(&mut Clip, &Config)>, // None while handing off: no copies after the last flush
 ) {
     let Some(lines) = st.ocr.lines(st.doc.crop()) else {
         return;
@@ -630,6 +631,7 @@ fn text_canvas(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.clicked()
+        && let Some((clip, cfg)) = copy
         && let Some(i) = at(resp.interact_pointer_pos())
     {
         let text = lines[i].text.clone();
@@ -958,7 +960,14 @@ pub fn ui(
         let resp = ui.interact(shown, Id::unique("snip_canvas"), sense);
         canvas_input(st, ui, &resp, shown, area);
         if st.tool == Tool::Text {
-            text_canvas(st, ui, &resp, shown, area, clip, cfg);
+            text_canvas(
+                st,
+                ui,
+                &resp,
+                shown,
+                area,
+                (!handing_off).then_some((clip, cfg)),
+            );
         }
         if let Some(d) = &st.draft {
             paint_draft(&ui.painter_at(shown), d, shown, area);
@@ -1434,18 +1443,24 @@ mod tests {
             }
             panic!("the worker never finished");
         };
+        // The result itself is platform-specific (Windows has no OCR yet): assert only which crop it belongs to.
+        let done_for = |st: &EditorState| st.ocr.done.as_ref().map(|d| d.0);
         wait(&mut st);
-        assert!(st.ocr.lines(None).is_some_and(|l| l.is_empty()));
-        assert_eq!(st.status, "No text found");
+        assert_eq!(done_for(&st), Some(None));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(st.ocr.lines(None).is_some_and(|l| l.is_empty()));
+            assert_eq!(st.status, "No text found");
+        }
         // Cropping makes the result stale; the next frames run again for the new crop.
         edit(&mut st);
         assert!(st.ocr.lines(st.doc.crop()).is_none());
         wait(&mut st);
-        assert!(st.ocr.lines(st.doc.crop()).is_some());
+        assert_eq!(done_for(&st), Some(st.doc.crop()));
         // Undo back to the full image: that result was replaced, so it runs again (once).
         st.doc.undo();
         wait(&mut st);
-        assert!(st.ocr.lines(None).is_some());
+        assert_eq!(done_for(&st), Some(None));
     }
 
     #[test]
