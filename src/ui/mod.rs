@@ -168,6 +168,12 @@ pub fn install(ctx: &Context) {
             s.spacing.item_spacing = egui::vec2(GAP, 6.0);
         });
     }
+    // X11 has no theme detection (always dark); this also lets scripts/ui-shots.sh render the light theme.
+    match std::env::var("SNIPFAST_THEME").as_deref() {
+        Ok("light") => ctx.set_theme(Theme::Light),
+        Ok("dark") => ctx.set_theme(Theme::Dark),
+        _ => {}
+    }
 }
 
 /// Where the centre group of a toolbar starts (x from the bar's content left), centred in the gap between the left
