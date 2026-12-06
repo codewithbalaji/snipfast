@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Snip
+Comment=Screenshot snipping tool
+Exec=snip
+Icon=applets-screenshooter-symbolic
+Terminal=false
+Categories=Utility;Graphics;

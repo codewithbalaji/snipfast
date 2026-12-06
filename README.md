@@ -2,7 +2,7 @@
 
 A personal clone of the Windows 11 Snipping Tool, as one Rust binary (eframe/egui). Target platforms: Linux (GNOME and KDE on Wayland, plus X11) and Windows 10/11.
 
-Milestone 3 (this state): `snip` opens a main window with New, a mode dropdown and a delay dropdown. New (or `snip --capture`) takes a frozen screenshot, lets you select a rectangle, a window, a freeform shape or the whole desktop, copies it to the clipboard, and opens the editor: pen, highlighter, eraser (removes a whole stroke), shapes (rectangle, ellipse, line, arrow), crop, undo and redo, plus Copy and Save (PNG or JPG) of the annotated image. The overlay covers every monitor. Tested on GNOME Wayland with one monitor and on X11 (Xephyr with Openbox) with one monitor. Multiple monitors, window snip on Wayland and the Wayland monitor layout are checked only partly (see "Not verified"). Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run. Not there yet: tray, global hotkey, OCR, video, text tool, a redaction tool.
+Milestone 4 (this state): `snip --daemon` runs a tray icon and a global hotkey on Linux (see "Daemon" below). Before that, `snip` opens a main window with New, a mode dropdown and a delay dropdown. New (or `snip --capture`) takes a frozen screenshot, lets you select a rectangle, a window, a freeform shape or the whole desktop, copies it to the clipboard, and opens the editor: pen, highlighter, eraser (removes a whole stroke), shapes (rectangle, ellipse, line, arrow), crop, undo and redo, plus Copy and Save (PNG or JPG) of the annotated image. The overlay covers every monitor. Tested on GNOME Wayland with one monitor and on X11 (Xephyr with Openbox) with one monitor. Multiple monitors, window snip on Wayland and the Wayland monitor layout are checked only partly (see "Not verified"). Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run, and `snip --daemon` is a stub there (exit 2). Not there yet: the Windows tray and hotkey, OCR, video, text tool, a redaction tool.
 
 ## Build and run
 
@@ -14,6 +14,7 @@ cargo build --release
 ./target/release/snip --capture --mode window   # pick a window (see below)
 ./target/release/snip --capture --mode full     # whole desktop, opens the preview directly
 ./target/release/snip --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
+./target/release/snip --daemon                  # Linux: tray icon and global hotkey (see "Daemon")
 ```
 
 `snip` with no `--capture` opens the main window (`snip --mode free --delay 5` preselects the dropdowns). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect, Window and Free, and Full snips the whole desktop at once. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
@@ -40,9 +41,50 @@ One overlay window per monitor; the toolbar is on the first one (winit's monitor
 - Wayland monitor layout comes from xdg-output through `smithay-client-toolkit`. With a headless GNOME Shell (three virtual monitors of different sizes, scale 1) the order matched winit's. On a real GNOME session with 1.25 scaling and several monitors it is not verified.
 - Windows: capture runs before the window sets its DPI awareness, so at display scales other than 100% the screenshot and the window rectangles may disagree. This is for the Windows pass.
 
-## Keyboard shortcut (Linux)
+## Daemon (tray and hotkey, Linux)
 
-There is no global hotkey yet, so bind `snip --capture` to a key with the desktop's own shortcut settings. Use the absolute path of the binary.
+`snip --daemon` is a small resident process with no window. Pressing the hotkey, a left click on the tray icon, or the menu entry "New snip" starts `snip --capture --mode <default_mode>` as a separate process. Quit in the tray menu stops the daemon. Only one daemon runs at a time: a second `snip --daemon` prints "already running" and exits 0. Run it with the absolute path of the binary, and keep the binary somewhere only you can write (for example `~/.local/bin`).
+
+**One-time setup on GNOME Wayland** (tested on GNOME 50 only; KDE is not checked):
+
+1. Put `assets/io.github.codewithbalaji.Snip.desktop` into `~/.local/share/applications/` (mode 0644) and change `Exec=snip` to the absolute path of the binary, with no arguments. The portal looks the app up by this file name (the app id is `io.github.codewithbalaji.Snip`). In a `.desktop` file a `%` must be written `%%` and a path with spaces must be in double quotes.
+2. Allow screenshots for the app. When snip runs under this app id (from the app grid, or started by the daemon), the Screenshot portal asks for a per-app permission and cannot show its question, so the capture fails with "Screenshot permission denied by the desktop portal". Grant it once:
+   ```
+   gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot io.github.codewithbalaji.Snip "['yes']"
+   ```
+   Revoke it with the same command and `"['no']"`. snip never writes the permission store itself.
+3. Start `snip --daemon`. The first time, GNOME shows a dialog for the shortcut "Start a snip" with the suggested key (Super+Shift+S). Accept it or pick another key; GNOME remembers the choice. The `hotkey` config value is only a suggestion on Wayland.
+4. The tray icon needs an AppIndicator extension on GNOME (Ubuntu has it). Without it, stderr says "no tray" and only the hotkey works.
+
+On X11 there is no dialog: the daemon grabs the key itself (`hotkey`, default Super+Shift+S; Ctrl = Control, Alt = Mod1 and Super = Mod4 are assumed, as on a standard layout). If another program holds the key, stderr says so and only the tray remains.
+
+Good to know:
+
+- **Do not use a custom shortcut and the daemon on the same key**: both would fire and you would get two overlays. Pick one. `hotkey = ""` turns the daemon's hotkey off (tray only). An invalid config also turns the default hotkey back on, and an invalid `hotkey` value falls back to the default with a message.
+- **Held key:** a trigger fires only after one second without another trigger, so holding the key (autorepeat) gives one snip. At most three snips started by the daemon may be alive at once (a snip lingers while it serves the clipboard); a fourth trigger prints a line on stderr and does nothing.
+- **Tray snips have no activation token** (the tray library cannot get one), so on some desktops the overlay may need a click before it takes keys. The hotkey passes a token on GNOME, and the mouse always works.
+- **After an `xdg-desktop-portal` restart the hotkey stops silently**, and a restarted daemon occasionally got no key events in testing (cause not known). If the hotkey does nothing, quit the daemon and start it again.
+- **Starting from a terminal:** snips started by the daemon inherit its stderr. If you close that terminal they may get an I/O error when they print. Start the daemon from autostart or with `setsid snip --daemon`.
+- **Stopping:** tray Quit, or `pkill -u "$USER" -f -- '(^|/)snip --daemon$'`. Snips that are already open keep running.
+- **Updating the binary** while the daemon runs is fine: the next trigger starts the new file at the same path.
+
+### Autostart
+
+`~/.config/autostart/snip-daemon.desktop` (mode 0644), with the absolute path and the quoting rule above:
+
+```
+[Desktop Entry]
+Type=Application
+Name=Snip daemon
+Exec=/home/you/.local/bin/snip --daemon
+Terminal=false
+```
+
+The application `.desktop` file has `Exec=` with no arguments (it opens the main window); `--daemon` appears only in the autostart file. Not verified: logging out and in with this file.
+
+## Keyboard shortcut without the daemon (Linux)
+
+Alternatively bind `snip --capture` to a key with the desktop's own shortcut settings, and do not run the daemon on the same key. Use the absolute path of the binary.
 
 GNOME: Settings, Keyboard, Keyboard Shortcuts, Custom Shortcuts, add one. Name `Snip`, command `/home/you/path/to/snip --capture`, then press the key combination (for example Super+Shift+S).
 
@@ -66,17 +108,22 @@ clipboard_history = true
 # Linux: after the window closes, snip keeps serving the clipboard until another app copies something.
 # 0 = no limit; N = give up after N minutes (the clipboard then becomes empty).
 clipboard_linger_max_mins = 0
+# Daemon only (Linux). The key that starts a snip: modifiers Ctrl, Alt, Shift, Super plus a-z, 0-9, F1-F12 or Print,
+# joined with "+". A letter or digit needs a modifier. "" = no hotkey. On Wayland it is only a suggestion.
+hotkey = "Super+Shift+S"
+# Daemon only. The mode of snips the daemon starts: rect, window, free or full. window on Wayland needs clipboard_history = true.
+default_mode = "rect"
 ```
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | done: the editor was reached and closed, the main window was closed or started a snip, or `--help` / `--version` |
+| 0 | done: the editor was reached and closed, the main window was closed or started a snip, `--help` / `--version`, or `--daemon` quit from the tray or found another daemon already running |
 | 1 | cancelled: Esc, close or Alt+F4 in the overlay, or the portal reported Cancelled (with `--return` the main window is started first) |
-| 2 | usage error (bad arguments, message on stderr), or `--mode window` on Wayland with `clipboard_history = false` |
+| 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false`, or `--daemon` on Windows (not available yet) |
 | 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), a Wayland window snip larger than 8192 px, or the main window could not start the snip |
-| 4 | the window could not start (for example no GPU or GL) |
+| 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, or the hotkey stopped while there is no tray |
 
 On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
 
@@ -93,6 +140,7 @@ On a capture failure (code 3) a small error window opens when stderr is not a te
 - **A lingering process holds the image.** On Linux the clipboard content belongs to the process that set it. After you close the window, `snip` stays alive without a window and keeps serving the image until another app copies something (it then exits by itself). Until then the image stays in that process's memory. Normally one such process exists, because the next snip replaces the previous one (see `+ New` above for the exception). Set `clipboard_linger_max_mins` to make it give up after N minutes; the clipboard is then empty. If you copied something else before closing the window, snip exits at once and does not touch your clipboard.
 - **Saving.** Files are written to a temporary name in the target folder and then renamed over the target, with mode 0644 for a new file (an existing file keeps its mode). If you type a name without extension, `.png` is added, and an existing file of that name is never overwritten.
 - **Window list (X11, Windows).** Window rectangles are read once at capture time and used only to highlight and cut from the frozen screenshot. No titles, names or process ids are read, stored or printed. xcap (Windows) reads such data internally while it lists windows, but snip never asks for it.
+- **Daemon.** It reads no image or clipboard data and opens no window. It starts only the saved, checked path of its own binary with fixed arguments (never a shell, and the hotkey text never reaches a command line). The activation token the portal sends goes only into the environment of the snip it starts, is dropped when a trigger does not fire, and is never printed or stored. The lock file `$XDG_RUNTIME_DIR/snip-daemon.lock` (else `~/.local/state/snip/daemon.lock`) is empty and 0600. There is no socket: any program of yours on the same session bus can press "New snip" or Quit through the tray or the portal. With `default_mode = "full"` and `auto_copy = true` such a trigger copies the whole screen to the clipboard without a click (the editor window is visible). That is accepted.
 - **No persistence.** snip keeps no history, no state files and no logs. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content or tokens.
 
 ## Measured
