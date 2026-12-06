@@ -18,6 +18,10 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const NO_X264: &str =
+    "Recording needs the x264 encoder: sudo apt install gstreamer1.0-plugins-ugly";
+/// Measured cheapest (build-m6.md): ultrafast on one thread, about a quarter of the encoder CPU of veryfast on two.
+const ENCODER: &str = "x264enc speed-preset=ultrafast tune=zerolatency threads=1 key-int-max=60 pass=qual quantizer=21";
 const INSTALL: &str = "Recording needs: sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly";
 pub const CANCELLED: &str = "Recording cancelled";
 const MISMATCH: &str = "Share the screen that has the selected area, then try again";
@@ -35,14 +39,8 @@ const TOKEN_MAX: u64 = 4096;
 const PW_BUFFERS: u32 = 864_000;
 const X11_BUFFERS: u32 = 432_000;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Enc {
-    X264,
-    OpenH264,
-}
-
 /// Where the frames come from. `Wayland.node` is filled in after the portal answers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Source {
     Wayland {
         node: u32,
@@ -84,16 +82,6 @@ fn has_element(listing: &str, name: &str) -> bool {
     })
 }
 
-fn pick_encoder(has: impl Fn(&str) -> bool) -> Option<Enc> {
-    if has("x264enc") {
-        Some(Enc::X264)
-    } else if has("openh264enc") {
-        Some(Enc::OpenH264)
-    } else {
-        None
-    }
-}
-
 /// x264 and I420 need even sizes: floor to even, None below 2.
 fn even(v: u32) -> Option<u32> {
     (v >= 2).then_some(v & !1)
@@ -109,19 +97,9 @@ fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
     Some([l, t, r, b])
 }
 
-fn encoder_tokens(enc: Enc) -> &'static str {
-    match enc {
-        // Measured cheapest (build-m6.md): ultrafast on one thread, about half the CPU of veryfast on two.
-        Enc::X264 => {
-            "x264enc speed-preset=ultrafast tune=zerolatency threads=1 key-int-max=60 pass=qual quantizer=21"
-        }
-        Enc::OpenH264 => "openh264enc usage-type=screen rate-control=quality complexity=low",
-    }
-}
-
 /// The gst-launch arguments after `-q -e`. Every token is a fixed word or a number we computed: no user string
 /// (S13), none starts with `-`. None = degenerate area.
-fn pipeline(src: Source, rect: PxRect, mon: MonRect, enc: Enc) -> Option<Vec<String>> {
+fn pipeline(src: Source, rect: PxRect, mon: MonRect) -> Option<Vec<String>> {
     let head = match src {
         // fd=0 is the portal's PipeWire remote. The bare `video/x-raw` keeps DMA-BUF away from the CPU elements.
         // The frame is physical px like `mon` (the compositor-logical size from the portal is not used), so the
@@ -159,8 +137,7 @@ fn pipeline(src: Source, rect: PxRect, mon: MonRect, enc: Enc) -> Option<Vec<Str
     // mp4mux: a plain MP4 after a clean stop (moov last) needs a seekable output; the file on fd 1 is one. After a
     // SIGKILL it is still readable to the last fragment.
     let all = format!(
-        "{head} ! {} ! h264parse ! mp4mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! fdsink fd=1",
-        encoder_tokens(enc)
+        "{head} ! {ENCODER} ! h264parse ! mp4mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! fdsink fd=1"
     );
     Some(all.split_whitespace().map(String::from).collect())
 }
@@ -457,7 +434,9 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     {
         return Err(INSTALL.into());
     }
-    let enc = pick_encoder(has).ok_or(INSTALL)?;
+    if !has("x264enc") {
+        return Err(NO_X264.into());
+    }
     // 2. Wayland: the portal (the GNOME picker on first use), then the stream must be the screen we cut from.
     let (mut src, mut cast) = (job.src, None);
     if matches!(job.src, Source::Wayland { .. }) {
@@ -483,7 +462,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     if job.cancel.load(SeqCst) {
         return Err(CANCELLED.into());
     }
-    let toks = pipeline(src, job.rect, job.mon, enc).ok_or("The selected area is too small")?;
+    let toks = pipeline(src, job.rect, job.mon).ok_or("The selected area is too small")?;
     let out = open_output(&job.path)?;
     let keep = out
         .try_clone()
@@ -841,13 +820,6 @@ mod tests {
     }
 
     #[test]
-    fn pick_encoder_prefers_x264() {
-        assert_eq!(pick_encoder(|_| true), Some(Enc::X264));
-        assert_eq!(pick_encoder(|n| n == "openh264enc"), Some(Enc::OpenH264));
-        assert_eq!(pick_encoder(|_| false), None);
-    }
-
-    #[test]
     fn even_floors_and_rejects_tiny() {
         assert_eq!(
             [even(0), even(1), even(2), even(3), even(1281)],
@@ -895,25 +867,17 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || "_=/,.:!+-".contains(c))
         };
         let mon = m(0, 0, 1920, 1080);
-        for enc in [Enc::X264, Enc::OpenH264] {
-            for (src, rect) in [
-                (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
-                (Source::X11, r(10, 20, 321, 241)),
-                (Source::Test, r(0, 0, 4, 4)),
-            ] {
-                let t = pipeline(src, rect, mon, enc).unwrap();
-                assert!(t.iter().all(|x| ok(x)), "bad token in {t:?}");
-                assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
-                assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
-            }
+        for (src, rect) in [
+            (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
+            (Source::X11, r(10, 20, 321, 241)),
+            (Source::Test, r(0, 0, 4, 4)),
+        ] {
+            let t = pipeline(src, rect, mon).unwrap();
+            assert!(t.iter().all(|x| ok(x)), "bad token in {t:?}");
+            assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
+            assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
         }
-        let t = pipeline(
-            Source::Wayland { node: 42 },
-            r(10, 20, 801, 601),
-            mon,
-            Enc::X264,
-        )
-        .unwrap();
+        let t = pipeline(Source::Wayland { node: 42 }, r(10, 20, 801, 601), mon).unwrap();
         assert_eq!(t[..3], ["pipewiresrc", "fd=0", "path=42"]);
         assert!(t.contains(&format!("num-buffers={PW_BUFFERS}")));
         let i = t.iter().position(|x| x == "num-buffers=864000").unwrap();
@@ -936,19 +900,16 @@ mod tests {
             assert!(t.iter().any(|x| x.contains(w)), "{w} missing");
         }
         // X11, odd area: floored to even, end = start + size - 1.
-        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, Enc::X264).unwrap();
+        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon).unwrap();
         assert!(t.contains(&"endx=329".into()) && t.contains(&"endy=259".into()));
         assert!(t.contains(&format!("num-buffers={X11_BUFFERS}")));
         // Degenerate areas.
-        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon, Enc::X264), None);
+        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon), None);
         assert_eq!(
-            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon, Enc::X264),
+            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon),
             None
         );
-        assert_eq!(
-            pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon, Enc::X264),
-            None
-        );
+        assert_eq!(pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon), None);
     }
 
     #[test]
@@ -1157,6 +1118,7 @@ mod tests {
                 .is_some_and(|l| {
                     [
                         "videotestsrc",
+                        "x264enc",
                         "videoconvert",
                         "h264parse",
                         "mp4mux",
@@ -1164,10 +1126,9 @@ mod tests {
                     ]
                     .iter()
                     .all(|n| has_element(&l, n))
-                        && pick_encoder(|n| has_element(&l, n)).is_some()
                 });
         if !ok {
-            eprintln!("skipped: gst-launch, setpriv or an H.264 encoder is missing");
+            eprintln!("skipped: gst-launch, setpriv or x264enc is missing");
         }
         ok
     }
