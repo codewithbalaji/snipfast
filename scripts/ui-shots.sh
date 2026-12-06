@@ -28,7 +28,7 @@ mkdir -p "$OUT"
 TMP="$(mktemp -d)"
 mkdir -p "$TMP/home/.config/snipfast" "$TMP/run" "$TMP/state" "$TMP/data"
 chmod 700 "$TMP/run"
-printf 'auto_copy = false\nhotkey = ""\n' >"$TMP/home/.config/snipfast/config.toml"
+printf 'auto_copy = false\nhotkey = "%s"\n' "${UI_HOTKEY:-}" >"$TMP/home/.config/snipfast/config.toml"
 
 daemons_before="$(pgrep -f "snipfast --daemon" || true)"
 PIDS=()

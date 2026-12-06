@@ -1201,7 +1201,7 @@ pub fn ui(
             }
         }
     }
-    ui::about(&ctx, &mut st.about);
+    crate::about::show(&ctx, &mut st.about, &cfg.hotkey);
     if st.confirm_close {
         let r = egui::Modal::new(Id::unique("discard")).show(&ctx, |ui| {
             ui.heading("Discard this snip?");

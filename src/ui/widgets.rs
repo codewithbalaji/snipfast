@@ -119,6 +119,23 @@ pub fn icon_text_button(
     text: &str,
     tooltip: &str,
 ) -> Response {
+    icon_text_button_with(
+        ui,
+        |p, c, col| icon::paint(p, c, ic, ICON_SIZE, col),
+        icon_color,
+        text,
+        tooltip,
+    )
+}
+
+/// `icon_text_button` with a drawn icon (`paint(painter, centre, colour)`, within 16x16) for glyphs the font lacks.
+pub fn icon_text_button_with(
+    ui: &mut Ui,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
+    icon_color: Option<Color32>,
+    text: &str,
+    tooltip: &str,
+) -> Response {
     let p = pal(ui.visuals());
     let enabled = ui.is_enabled();
     let col = fg(ui, p);
@@ -144,7 +161,7 @@ pub fn icon_text_button(
     } else {
         p.text_disabled
     };
-    icon::paint(ui.painter(), pos2(x + 8.0, cy), ic, ICON_SIZE, ic_col);
+    paint_icon(ui.painter(), pos2(x + 8.0, cy), ic_col);
     ui.painter()
         .galley(pos2(x + 24.0, cy - galley.size().y / 2.0), galley, col);
     focus_ring(ui, &r, p);
@@ -414,27 +431,4 @@ pub fn icon_menu_button(
         menu(ui);
     });
     r
-}
-
-/// The About dialog: name, version, project licence. Third-party notices ship as
-/// THIRD-PARTY-NOTICES.md in every release package. `open` is cleared when it is closed.
-pub fn about(ctx: &egui::Context, open: &mut bool) {
-    if !*open {
-        return;
-    }
-    let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
-        ui.set_max_width(460.0);
-        ui.heading(concat!("SnipFast ", env!("CARGO_PKG_VERSION")));
-        ui.label("Snip it, mark it, copy the text, record it. Nothing leaves your computer.");
-        ui.add_space(8.0);
-        ui.label("Free and open source under the MIT licence.");
-        ui.label(egui::RichText::new(env!("CARGO_PKG_REPOSITORY")).weak());
-        ui.add_space(8.0);
-        if ui.button("Close").clicked() {
-            ui.close();
-        }
-    });
-    if r.should_close() {
-        *open = false;
-    }
 }

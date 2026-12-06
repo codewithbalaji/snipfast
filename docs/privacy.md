@@ -6,6 +6,8 @@ SnipFast is built to keep your screenshots on your computer. This page lists wha
 
 There is no network code in SnipFast and no HTTP or TLS crate in its dependency tree (checked with `cargo tree --all-features --target all -e normal,build` and a search for common HTTP/TLS crates). Nothing is uploaded and nothing phones home. The only `tokio` crate in the tree is a build of its core with no networking, pulled in through a web-only dependency of winit. CI runs `cargo deny check` (licences, advisories, sources); that check does not itself ban network crates, so this claim rests on the dependency review above and on code review.
 
+The Source code and author links in About open your web browser (`xdg-open` on Linux, `explorer.exe` on Windows, started only when you click, with a fixed address and nothing else). SnipFast itself makes no network connections. If no browser can be started, the address is copied to the clipboard.
+
 ## No persistence
 
 SnipFast keeps no history, no logs and no state files, except an empty daemon lock and, on GNOME Wayland, the screen-cast restore token. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content, recognised text, file paths or tokens.

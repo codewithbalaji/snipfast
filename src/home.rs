@@ -189,7 +189,7 @@ pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool, window: bool
                 );
             }
         });
-    ui::about(&ctx, &mut st.about);
+    crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
     if !handing_off && !st.about && !ctx.egui_wants_keyboard_input() {
         new |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
     }

@@ -1,3 +1,4 @@
+mod about;
 mod app;
 mod brand;
 #[cfg(target_os = "linux")]
