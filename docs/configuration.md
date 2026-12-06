@@ -1,8 +1,20 @@
 # Configuration and exit codes
 
-## Config file
+## Settings and configuration
 
-Optional. Never written by SnipFast, only read. A bad file prints a warning on stderr and the editor shows "Config invalid, using safe defaults": `auto_copy` and `clipboard_history` are then both off, so nothing is copied or kept without you asking. Unknown keys are ignored.
+Open **More > Settings** (or Ctrl+,) in the main window. Each control applies when you change it; there is no Save button. A change applies to the next snip (an open editor keeps the settings it started with). The card shows the path of the file at the bottom.
+
+The Settings card is the only place SnipFast writes `config.toml`. The daemon, the snip and editor windows, the command line and the tray never write it. (The one other write is the one-time copy of an old `snip` config into the `snipfast` folder.) What a change does:
+
+- It reads the file again first. If the file is a link, belongs to another user, is not a plain file, is larger than 64 KiB or is not valid TOML, nothing is written. The card then shows one notice at the top and switches its controls off; SnipFast uses safe defaults. Edit the file by hand or delete it.
+- It changes only the key you changed. Your comments, the order of the lines, unknown keys and the line endings (Windows or Unix) stay. A file with an odd layout (quoted or dotted keys, multi-line values that contain key-like lines) is refused with "SnipFast cannot edit this config layout; edit it by hand" instead of risking your text.
+- It writes a temporary file next to the original and renames it over it. An existing file keeps its permissions; a new file is 0600 and a folder SnipFast creates is 0700 (Linux). It does not keep the owner, ACLs or extended attributes, and a hard link becomes a separate file.
+- Only on/off values, numbers and fixed words are ever written. The hotkey is not set from the card (edit it by hand).
+- If you edit the file at the same moment, different keys merge; if you replace the whole file between SnipFast's read and its rename, that one edit is lost.
+
+The card has no setting for microphone or system sound (chosen on the recording bar each time), for skipping the save dialog, or for the screenshot permission (its Manage row only opens the permission card).
+
+A bad file prints a warning on stderr (the error message and line number, never the line itself) and the editor shows "Config invalid, using safe defaults": `auto_copy` and `clipboard_history` are then both off, so nothing is copied or kept without you asking. Unknown keys are ignored.
 
 - Linux: `$XDG_CONFIG_HOME/snipfast/config.toml`, else `~/.config/snipfast/config.toml`
 - Windows: `%APPDATA%\snipfast\config.toml`
@@ -22,6 +34,11 @@ hotkey = "Super+Shift+S"
 # Daemon only. The mode of snips the daemon starts: rect, window, free, full or video (Linux).
 # window on Wayland needs clipboard_history = true.
 default_mode = "rect"
+# Settings > Theme. system (follows the desktop), light or dark. SNIPFAST_THEME=light|dark still wins.
+theme = "system"
+# Linux: draw the mouse cursor into recordings. false needs a desktop that can leave it out; otherwise the
+# recording is refused before the picker opens (X11: always possible).
+record_cursor = true
 ```
 
 ## Exit codes

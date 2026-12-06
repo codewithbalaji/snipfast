@@ -1,6 +1,6 @@
 # User guide
 
-SnipFast takes screenshots, lets you mark them up, copies text out of them and records your screen. This page covers everyday use. Other pages: [daemon, hotkey and autostart](daemon.md), [text recognition](ocr.md), [recording](recording.md), [configuration and exit codes](configuration.md), [privacy](privacy.md), [limits](limitations.md), [measurements](measurements.md).
+SnipFast takes screenshots, lets you mark them up, copies text out of them and records your screen. This page covers everyday use. Other pages: [daemon, hotkey and autostart](daemon.md), [text recognition](ocr.md), [recording](recording.md), [settings, configuration and exit codes](configuration.md), [privacy](privacy.md), [limits](limitations.md), [measurements](measurements.md).
 
 ## Command line
 

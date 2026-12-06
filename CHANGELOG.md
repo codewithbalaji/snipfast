@@ -4,6 +4,19 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Settings card** (More > Settings, or Ctrl+,): theme (System, Light, Dark), copy each snip to the clipboard, the mode the hotkey and tray start, clipboard history, how long the clipboard is served, and on GNOME Wayland a Manage row that opens the permission card. Each control applies when you change it and writes only its own key.
+- **Show the mouse cursor** (Settings > Video, `record_cursor`, default on). With it off, the recorder leaves the cursor out (X11: `show-pointer=false`; Wayland: the portal's hidden cursor mode). If a Wayland desktop cannot hide the cursor, the recording is refused before the picker opens, with a fixed message.
+- New config keys `theme` and `record_cursor`. Older builds ignore them.
+
+### Changed
+
+- **SnipFast now writes `config.toml`, only from the Settings card.** It changes only the key you changed, keeps your comments, refuses links, other users' files, files over 64 KiB, invalid files and odd layouts, and writes a new file as 0600 in a 0700 folder. See `docs/configuration.md`.
+- The config file is read with a 64 KiB limit and only as a plain file (a link to a config in a dotfiles folder is still followed for reading, never for writing). Parse errors on stderr show the message and line number, not the line. A new config folder is 0700.
+- The daemon turns `default_mode = "window"` into Rectangle when Window is not allowed (clipboard history off on Wayland), instead of starting a snip that is then refused.
+- Not checked yet: GNOME's cursor-hidden mode and restore-token reuse after changing the cursor setting, Windows (CI compiles it only), keyboard use with a screen reader, Ctrl+, on non-US layouts.
+
 ## [0.1.1] - 2026-12-07
 
 ### Changed

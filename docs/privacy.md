@@ -10,7 +10,7 @@ The Source code and author links in About open your web browser (`xdg-open` on L
 
 ## No persistence
 
-SnipFast keeps no history, no logs and no state files, except an empty daemon lock and, on GNOME Wayland, the screen-cast restore token and the one-word permission-card choice (`onboarding`: `seen` or `never`, in `~/.local/state/snipfast`). stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content, recognised text, file paths or tokens.
+SnipFast keeps no history, no logs and no state files, except an empty daemon lock and, on GNOME Wayland, the screen-cast restore token and the one-word permission-card choice (`onboarding`: `seen` or `never`, in `~/.local/state/snipfast`). The Settings card can change `config.toml` (see [Settings and configuration](configuration.md)); nothing else writes it. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content, recognised text, file paths or tokens.
 
 ## Clipboard
 

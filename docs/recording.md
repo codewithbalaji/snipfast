@@ -11,7 +11,7 @@ A small floating bar appears next to the area (above it if there is room, else b
 - **Screen:** a whole screen has no outside, so the bar is in the video. It is a small pill in the top-right corner from the start, and the bar says so before you start.
 - **Done:** the file name (or the error) and a close button. Exit code 0 means saved, 3 means it failed, 1 means you cancelled before a recording ended.
 
-You get an H.264 MP4, at most 30 frames per second, with the mouse cursor. With sound on, AAC audio (128 kb/s) is added: the microphone is the default input from your Settings, system sound is the default output's monitor. Tell the people on a call that you record when system sound is on. Sound needs a private `XDG_RUNTIME_DIR` (the normal desktop one) and the PulseAudio or PipeWire-Pulse socket. Recording sound from real hardware is not checked yet.
+You get an H.264 MP4, at most 30 frames per second, with the mouse cursor unless you turn off Settings > Show the mouse cursor. If a Wayland desktop cannot leave the cursor out, the recording is refused before the picker opens: "This desktop cannot hide the mouse cursor. Turn on Show the mouse cursor in Settings." (GNOME is not checked yet.) With sound on, AAC audio (128 kb/s) is added: the microphone is the default input from your Settings, system sound is the default output's monitor. Tell the people on a call that you record when system sound is on. Sound needs a private `XDG_RUNTIME_DIR` (the normal desktop one) and the PulseAudio or PipeWire-Pulse socket. Recording sound from real hardware is not checked yet.
 
 ## What you need
 
