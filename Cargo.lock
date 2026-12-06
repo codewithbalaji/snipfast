@@ -3426,6 +3426,7 @@ dependencies = [
  "pollster",
  "rfd",
  "serde",
+ "smithay-client-toolkit 0.19.2",
  "tiny-skia",
  "toml",
  "winit",

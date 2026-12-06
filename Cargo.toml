@@ -22,6 +22,8 @@ toml     = "1"
 ashpd    = { version = "0.14", default-features = false, features = ["screenshot", "async-io"] }
 pollster = "1"
 x11rb    = { version = "0.13", features = ["randr"] }
+# Only for the monitor layout (xdg-output) through its re-exported wayland-client; same 0.19.2 winit already pulls in.
+smithay-client-toolkit = { version = "0.19", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 xcap = "0.9"

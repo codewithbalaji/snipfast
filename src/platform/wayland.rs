@@ -4,6 +4,11 @@ use super::CaptureError;
 use crate::shot::{MonRect, Shot};
 use ashpd::desktop::{ResponseError, screenshot::Screenshot};
 use ashpd::{Error, PortalError, zbus};
+use sctk::output::{OutputHandler, OutputState};
+use sctk::reexports::client::protocol::wl_output::WlOutput;
+use sctk::reexports::client::{Connection, QueueHandle, globals::registry_queue_init};
+use sctk::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit as sctk;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -44,18 +49,130 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     let image = image::load_from_memory(&bytes)
         .map_err(|e| CaptureError::Failed(format!("Cannot decode the portal screenshot: {e}")))?
         .to_rgba8();
-    // Wayland gives one image without geometry until M3.
-    let full = MonRect {
-        x: 0,
-        y: 0,
-        w: image.width(),
-        h: image.height(),
+    let (w, h) = image.dimensions();
+    // The interactive picker returns one cropped image, which has no relation to the monitor layout.
+    let mut monitors = if interactive {
+        Vec::new()
+    } else {
+        output_rects()
+            .map(|l| logical_to_image_rects(&l, w, h))
+            .unwrap_or_default()
     };
+    if monitors.is_empty() {
+        if !interactive {
+            eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
+        }
+        monitors.push(MonRect { x: 0, y: 0, w, h });
+    }
     Ok(Shot {
         image,
-        monitors: vec![full],
+        monitors,
         windows: None,
     })
+}
+
+/// Just enough state to collect the outputs; everything is dropped when `output_rects` returns.
+struct Probe {
+    registry: RegistryState,
+    output: OutputState,
+}
+
+impl OutputHandler for Probe {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+}
+
+impl ProvidesRegistryState for Probe {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    sctk::registry_handlers![OutputState];
+}
+
+sctk::delegate_output!(Probe);
+sctk::delegate_registry!(Probe);
+
+/// Every output as logical [x, y, w, h] (compositor space), in the order winit enumerates monitors (the
+/// global-bind order; both walk the registry the same way, not verified with mixed outputs).
+/// None if `WAYLAND_SOCKET` is set (connecting would take the one-shot socket we are handed), the connection fails, there
+/// are no outputs or any output lacks xdg-output logical info. Never touches output names or makes.
+fn output_rects() -> Option<Vec<[i32; 4]>> {
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
+    let display = std::path::PathBuf::from(std::env::var_os("WAYLAND_DISPLAY")?);
+    let path = if display.is_absolute() {
+        display
+    } else {
+        std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(display)
+    };
+    let conn = Connection::from_socket(std::os::unix::net::UnixStream::connect(path).ok()?).ok()?;
+    let (globals, mut queue) = registry_queue_init::<Probe>(&conn).ok()?;
+    let qh = queue.handle();
+    let mut probe = Probe {
+        registry: RegistryState::new(&globals),
+        output: OutputState::new(&globals, &qh),
+    };
+    // First round trip delivers the outputs, the second their xdg-output logical position and size.
+    queue.roundtrip(&mut probe).ok()?;
+    queue.roundtrip(&mut probe).ok()?;
+    let rects: Vec<[i32; 4]> = probe
+        .output
+        .outputs()
+        .map(|o| {
+            let i = probe.output.info(&o)?;
+            let (x, y) = i.logical_position?;
+            let (w, h) = i.logical_size?;
+            Some([x, y, w, h])
+        })
+        .collect::<Option<_>>()?;
+    (!rects.is_empty()).then_some(rects)
+}
+
+/// Logical output rects -> rects in the screenshot (physical px). The image covers the bounding box of the
+/// outputs, so each edge is scaled by image size / box size and rounded once; neighbours share an edge, so
+/// widths add up exactly. Empty if anything is degenerate (caller falls back to one whole-image rect).
+fn logical_to_image_rects(l: &[[i32; 4]], img_w: u32, img_h: u32) -> Vec<MonRect> {
+    let edge = |f: fn(&[i32; 4]) -> i64, pick: fn(i64, i64) -> i64| l.iter().map(f).reduce(pick);
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        edge(|r| r[0] as i64, i64::min),
+        edge(|r| r[1] as i64, i64::min),
+        edge(|r| r[0] as i64 + r[2] as i64, i64::max),
+        edge(|r| r[1] as i64 + r[3] as i64, i64::max),
+    ) else {
+        return Vec::new();
+    };
+    if l.iter().any(|r| r[2] <= 0 || r[3] <= 0) || img_w == 0 || img_h == 0 {
+        return Vec::new();
+    }
+    let scale = |v: i64, origin: i64, span: i64, px: u32| {
+        ((v - origin) as f64 * px as f64 / span as f64).round() as u32
+    };
+    let rects: Vec<MonRect> = l
+        .iter()
+        .map(|r| {
+            let (ax, ay) = (
+                scale(r[0] as i64, x0, x1 - x0, img_w),
+                scale(r[1] as i64, y0, y1 - y0, img_h),
+            );
+            let bx = scale(r[0] as i64 + r[2] as i64, x0, x1 - x0, img_w);
+            let by = scale(r[1] as i64 + r[3] as i64, y0, y1 - y0, img_h);
+            MonRect {
+                x: ax,
+                y: ay,
+                w: bx - ax,
+                h: by - ay,
+            }
+        })
+        .collect();
+    if rects.iter().any(|r| r.w < 2 || r.h < 2) {
+        return Vec::new();
+    }
+    rects
 }
 
 /// Read at most 256 MiB, and only if the opened handle is a regular file (closes the check-then-open gap).
@@ -228,5 +345,52 @@ mod tests {
         for p in [fresh, old, link] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    fn mr(x: u32, y: u32, w: u32, h: u32) -> MonRect {
+        MonRect { x, y, w, h }
+    }
+
+    #[test]
+    fn one_monitor_at_125_percent_is_the_whole_image() {
+        assert_eq!(
+            logical_to_image_rects(&[[0, 0, 1536, 864]], 1920, 1080),
+            vec![mr(0, 0, 1920, 1080)]
+        );
+    }
+
+    #[test]
+    fn side_by_side_widths_add_up_exactly() {
+        // 1536 + 1280 logical px at 1.25 -> 1920 + 1600 = 3520 image px, edge shared.
+        let r = logical_to_image_rects(&[[0, 0, 1536, 864], [1536, 0, 1280, 720]], 3520, 1080);
+        assert_eq!(r, vec![mr(0, 0, 1920, 1080), mr(1920, 0, 1600, 900)]);
+        // A scale that does not divide evenly: still no gap and no overlap.
+        let r = logical_to_image_rects(&[[0, 0, 1000, 500], [1000, 0, 1000, 500]], 2501, 625);
+        assert_eq!(r[0].x + r[0].w, r[1].x);
+        assert_eq!(r[1].x + r[1].w, 2501);
+    }
+
+    #[test]
+    fn negative_origin_and_vertical_stack() {
+        let r = logical_to_image_rects(&[[0, 0, 100, 50], [-100, 0, 100, 50]], 200, 50);
+        assert_eq!(
+            r,
+            vec![mr(100, 0, 100, 50), mr(0, 0, 100, 50)],
+            "order of the input is kept"
+        );
+        let r = logical_to_image_rects(&[[0, 0, 100, 50], [0, 50, 100, 60]], 100, 110);
+        assert_eq!(r, vec![mr(0, 0, 100, 50), mr(0, 50, 100, 60)]);
+    }
+
+    #[test]
+    fn degenerate_or_empty_is_empty() {
+        assert!(logical_to_image_rects(&[], 100, 100).is_empty());
+        assert!(logical_to_image_rects(&[[0, 0, 0, 50]], 100, 100).is_empty());
+        assert!(logical_to_image_rects(&[[0, 0, 100, -5]], 100, 100).is_empty());
+        assert!(logical_to_image_rects(&[[0, 0, 100, 50]], 0, 100).is_empty());
+        // A sliver that rounds to under 2 px.
+        assert!(logical_to_image_rects(&[[0, 0, 1, 50], [1, 0, 3000, 50]], 300, 50).is_empty());
+        let huge = [[i32::MIN, 0, i32::MAX, 10], [0, 0, i32::MAX, 10]];
+        let _ = logical_to_image_rects(&huge, 100, 10); // must not panic
     }
 }
