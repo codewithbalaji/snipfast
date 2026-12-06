@@ -452,4 +452,25 @@ mod tests {
             [-300, -20, 200, 100]
         );
     }
+
+    #[test]
+    fn frame_rect_extremes_do_not_overflow_or_go_negative() {
+        let r = frame_rect(
+            i16::MIN,
+            i16::MAX,
+            u16::MAX,
+            u16::MAX,
+            [512; 4],
+            [u32::MAX; 4],
+        );
+        assert_eq!(r[0], i16::MIN as i64 - 512 + 32767);
+        assert!(r[2] > 0 && r[3] > 0);
+        // A 1x1 client with a huge GTK shadow keeps a non-negative size.
+        let r = frame_rect(0, 0, 1, 1, [0; 4], [512; 4]);
+        assert!(r[2] >= 0 && r[3] >= 0);
+        assert_eq!(
+            prop_extents(true, 32, Some(vec![u32::MAX, 0, 1, 512])),
+            [512, 0, 1, 512]
+        );
+    }
 }

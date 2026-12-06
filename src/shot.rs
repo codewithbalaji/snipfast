@@ -507,4 +507,16 @@ mod tests {
         assert!(stitch(vec![]).is_none());
         assert!(stitch(vec![(0, 0, RgbaImage::new(0, 5))]).is_none());
     }
+
+    #[test]
+    fn stitch_keeps_pixels_with_a_negative_y_origin() {
+        let (img, mons, origin) =
+            stitch(vec![(0, 0, solid(2, 2, 7)), (2, -3, solid(2, 2, 9))]).unwrap();
+        assert_eq!(origin, (0, -3));
+        assert_eq!((img.width(), img.height()), (4, 5));
+        assert_eq!((mons[0].x, mons[0].y, mons[1].x, mons[1].y), (0, 3, 2, 0));
+        assert_eq!(img.get_pixel(0, 3)[0], 7);
+        assert_eq!(img.get_pixel(3, 1)[0], 9);
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255], "gap is opaque black");
+    }
 }

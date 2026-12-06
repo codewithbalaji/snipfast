@@ -393,4 +393,23 @@ mod tests {
         let huge = [[i32::MIN, 0, i32::MAX, 10], [0, 0, i32::MAX, 10]];
         let _ = logical_to_image_rects(&huge, 100, 10); // must not panic
     }
+
+    #[test]
+    fn unordered_mixed_sizes_keep_input_order_and_tile_the_image() {
+        // Compositor order is not left-to-right (seen in headless GNOME): rects follow the input order.
+        let l = [[1024, 0, 800, 600], [0, 0, 1024, 600], [1824, 0, 960, 540]];
+        let r = logical_to_image_rects(&l, 2784, 600);
+        assert_eq!(
+            r,
+            vec![
+                mr(1024, 0, 800, 600),
+                mr(0, 0, 1024, 600),
+                mr(1824, 0, 960, 540)
+            ]
+        );
+        // Taller than the image scale allows: a sliver under 2 px is not trusted.
+        assert!(
+            logical_to_image_rects(&[[0, 0, 1000, 1], [0, 1, 1000, 999]], 1000, 100).is_empty()
+        );
+    }
 }
