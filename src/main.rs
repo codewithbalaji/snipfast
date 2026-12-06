@@ -169,6 +169,14 @@ fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     true
 }
 
+/// stderr, plus an error window when stderr is not a terminal (started from a shortcut: nobody reads stderr).
+fn report(msg: &str) {
+    eprintln!("snip: {msg}");
+    if !std::io::stderr().is_terminal() {
+        show_error(msg);
+    }
+}
+
 /// Tiny window with the message and OK. If it cannot open, only stderr gets the reason.
 fn show_error(msg: &str) {
     let msg = msg.to_owned();
@@ -201,7 +209,7 @@ fn show_error(msg: &str) {
 fn run_capture(args: Args) -> ExitCode {
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
-        eprintln!("snip: {WINDOW_REFUSED}");
+        report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
     if args.ret {
@@ -226,10 +234,7 @@ fn run_capture(args: Args) -> ExitCode {
             return ExitCode::from(EXIT_CANCELLED);
         }
         Err(platform::CaptureError::Failed(msg)) => {
-            eprintln!("snip: {msg}");
-            if !std::io::stderr().is_terminal() {
-                show_error(&msg); // started from a shortcut: nobody reads stderr
-            }
+            report(&msg);
             return ExitCode::from(EXIT_CAPTURE);
         }
     };
@@ -255,7 +260,7 @@ fn run_capture(args: Args) -> ExitCode {
         let img = shot::cut(&shot, &rect, &shot::Selection::Full)
             .filter(|i| shot::fits(i.width(), i.height()));
         let Some(img) = img else {
-            eprintln!("snip: capture returned an empty or too large image");
+            report("Capture returned an empty or too large image (limit 8192 px).");
             return ExitCode::from(EXIT_CAPTURE);
         };
         drop(shot); // the whole-desktop image is not needed through the clipboard linger
@@ -298,7 +303,7 @@ fn run_capture(args: Args) -> ExitCode {
 fn run_home(args: Args) -> ExitCode {
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
-        eprintln!("snip: {WINDOW_REFUSED}");
+        report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
     let mut clip = clip::Clip::default();
