@@ -2,7 +2,6 @@
 //! permission store holds an entry for the app id. This module is the only code that writes that entry, and only
 //! from the Allow and Remove clicks in the card (S-PERM). The onboarding marker only chooses which card is shown
 //! (S-MARKER). Nothing here runs from the daemon, a flag, the config or an environment variable.
-#![allow(dead_code)] // callers arrive in the next commits
 
 use std::ffi::OsString;
 use std::path::PathBuf;

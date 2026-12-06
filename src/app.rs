@@ -92,12 +92,10 @@ impl<'a> App<'a> {
 
     /// `snipfast` with no `--capture`: the main window.
     pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+        let mut st = HomeState::new(args.mode, args.delay, home::hint_keys(&cfg.hotkey));
+        st.onboard();
         App {
-            stage: Stage::Home(HomeState::new(
-                args.mode,
-                args.delay,
-                home::hint_keys(&cfg.hotkey),
-            )),
+            stage: Stage::Home(st),
             cfg,
             out,
             clip,
@@ -291,7 +289,17 @@ impl eframe::App for App<'_> {
         let args = self.args;
         let next = match &mut self.stage {
             Stage::Home(st) => {
-                if home::ui(st, ui, handing_off, crate::window_allowed(self.cfg)) {
+                #[cfg(target_os = "linux")]
+                let wayland = crate::perm::wayland_backend(frame);
+                #[cfg(not(target_os = "linux"))]
+                let wayland = false;
+                if home::ui(
+                    st,
+                    ui,
+                    handing_off,
+                    crate::window_allowed(self.cfg),
+                    wayland,
+                ) {
                     start = Some((crate::child_args(true, st.mode, st.delay), false));
                 }
                 None

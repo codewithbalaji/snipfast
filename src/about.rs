@@ -47,12 +47,7 @@ pub fn show(ctx: &Context, open: &mut bool, hotkey: &str) {
     let on_shortcuts = ctx
         .data(|d| d.get_temp::<bool>(id_shortcuts()))
         .unwrap_or(false);
-    let frame = Frame::new()
-        .fill(p.flyout)
-        .stroke(Stroke::new(1.0, p.flyout_border))
-        .corner_radius(ui::PILL_RADIUS)
-        .inner_margin(Margin::same(20))
-        .shadow(ctx.global_style().visuals.popup_shadow);
+    let frame = modal_frame(ctx, p);
     if on_shortcuts {
         let r = Modal::new(Id::unique("about-shortcuts"))
             .frame(frame)
@@ -76,6 +71,16 @@ pub fn show(ctx: &Context, open: &mut bool, hotkey: &str) {
         *open = false;
         ctx.data_mut(|d| d.insert_temp(id_copied(), false));
     }
+}
+
+/// The card frame, shared with the permission card.
+pub(crate) fn modal_frame(ctx: &Context, p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.flyout)
+        .stroke(Stroke::new(1.0, p.flyout_border))
+        .corner_radius(ui::PILL_RADIUS)
+        .inner_margin(Margin::same(20))
+        .shadow(ctx.global_style().visuals.popup_shadow)
 }
 
 enum Click {

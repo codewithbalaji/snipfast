@@ -16,6 +16,12 @@ pub struct HomeState {
     pub keys: Vec<String>,
     /// The About dialog is open.
     pub about: bool,
+    /// The permission card is open (Linux, Wayland session).
+    #[cfg(target_os = "linux")]
+    perm: Option<crate::perm::CardState>,
+    /// The launch-time read of the permission store; the first-run card opens from its answer.
+    #[cfg(target_os = "linux")]
+    onboard_rx: Option<std::sync::mpsc::Receiver<crate::perm::Perm>>,
 }
 
 impl HomeState {
@@ -25,6 +31,19 @@ impl HomeState {
             delay,
             keys,
             about: false,
+            #[cfg(target_os = "linux")]
+            perm: None,
+            #[cfg(target_os = "linux")]
+            onboard_rx: None,
+        }
+    }
+
+    /// Main window start: on a Wayland session without an onboarding marker, read the permission once. The card opens
+    /// only when it is not granted. Writes nothing (S-MARKER).
+    pub fn onboard(&mut self) {
+        #[cfg(target_os = "linux")]
+        if crate::platform::wayland() && crate::perm::read_marker() == crate::perm::Marker::None {
+            self.onboard_rx = Some(crate::perm::get_async());
         }
     }
 }
@@ -145,7 +164,13 @@ pub fn new_controls(
 
 /// Draws the window. True = start a new snip (button or Ctrl+N; shortcuts are off while a widget wants the keyboard
 /// or a handoff is pending).
-pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool, window: bool) -> bool {
+pub fn ui(
+    st: &mut HomeState,
+    ui: &mut egui::Ui,
+    handing_off: bool,
+    window: bool,
+    wayland_backend: bool,
+) -> bool {
     let ctx = ui.ctx().clone();
     let mut new = false;
     egui::Panel::top("home_bar")
@@ -160,6 +185,19 @@ pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool, window: bool
                 });
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
+                        #[cfg(target_os = "linux")]
+                        if crate::platform::wayland()
+                            && ui::menu_item(
+                                ui,
+                                Some(ui::CAMERA),
+                                "Screenshot permission...",
+                                false,
+                            )
+                            .clicked()
+                        {
+                            st.onboard_rx = None;
+                            st.perm = Some(crate::perm::CardState::checking());
+                        }
                         if ui::menu_item(ui, Some(ui::ABOUT), "About", false).clicked() {
                             st.about = true;
                         }
@@ -190,10 +228,52 @@ pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool, window: bool
             }
         });
     crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
-    if !handing_off && !st.about && !ctx.egui_wants_keyboard_input() {
+    #[cfg(target_os = "linux")]
+    perm_card(st, &ctx, wayland_backend);
+    #[cfg(not(target_os = "linux"))]
+    let _ = wayland_backend;
+    #[cfg(target_os = "linux")]
+    let perm_open = st.perm.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let perm_open = false;
+    if !handing_off && !st.about && !perm_open && !ctx.egui_wants_keyboard_input() {
         new |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
     }
     new
+}
+
+/// The first-run card (from the launch-time read) and the menu card, in one modal. Allow and Later settle the marker
+/// (`never` becomes `seen` on Allow); Remove leaves it alone.
+#[cfg(target_os = "linux")]
+fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool) {
+    use crate::perm::{self, Choice, Marker};
+    if let Some(rx) = &st.onboard_rx {
+        match rx.try_recv() {
+            Ok(p) => {
+                st.onboard_rx = None;
+                if perm::onboard_at_launch(Marker::None, true, p) {
+                    st.perm = Some(perm::CardState::known(p));
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Err(_) => st.onboard_rx = None,
+        }
+    }
+    let Some(card) = &mut st.perm else { return };
+    let p = ui::pal(&ctx.global_style().visuals);
+    let r = egui::Modal::new(egui::Id::unique("perm-card"))
+        .frame(crate::about::modal_frame(ctx, p))
+        .show(ctx, |ui| perm::card(ui, p, card, false, wayland_backend));
+    let choice = r.inner.or(r.should_close().then_some(Choice::Later));
+    let Some(c) = choice else { return };
+    st.perm = None;
+    match c {
+        Choice::Allowed => perm::write_marker(Marker::Seen),
+        Choice::Later if perm::read_marker() == Marker::None => perm::write_marker(Marker::Seen),
+        Choice::Later | Choice::Never | Choice::Removed => {}
+    }
 }
 
 #[cfg(test)]
