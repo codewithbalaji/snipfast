@@ -29,7 +29,7 @@ pub const DENIED: &str = "Screenshot permission denied by the desktop portal. Al
 
 /// Shown when the recording portal refuses (the screenshot refusal has its own text and card).
 #[cfg(target_os = "linux")]
-pub const DENIED_CAST: &str = "Screen recording permission denied by the desktop portal (see README: allow screenshots for SnipFast).";
+pub const DENIED_CAST: &str = "Screen recording permission denied by the desktop portal (see docs/daemon.md: allow screenshots for SnipFast).";
 
 /// Inside a Flatpak sandbox (`/.flatpak-info` is a plain file, checked without following links).
 #[cfg(target_os = "linux")]

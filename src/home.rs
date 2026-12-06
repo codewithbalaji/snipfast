@@ -38,11 +38,11 @@ impl HomeState {
         }
     }
 
-    /// Main window start: on a Wayland session without an onboarding marker, read the permission once. The card opens
-    /// only when it is not granted. Writes nothing (S-MARKER).
+    /// Main window start: on GNOME Wayland without an onboarding marker, read the permission once. The card opens
+    /// only when it is unset or turned off. Writes nothing (S-MARKER).
     pub fn onboard(&mut self) {
         #[cfg(target_os = "linux")]
-        if crate::platform::wayland() && crate::perm::read_marker() == crate::perm::Marker::None {
+        if crate::perm::gnome_wayland() && crate::perm::read_marker() == crate::perm::Marker::None {
             self.onboard_rx = Some(crate::perm::get_async());
         }
     }
@@ -186,7 +186,7 @@ pub fn ui(
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
                         #[cfg(target_os = "linux")]
-                        if crate::platform::wayland() {
+                        if crate::perm::gnome_wayland() {
                             ui.set_min_width(250.0); // the longer entry must not touch the edge
                             if ui::menu_item(ui, Some(ui::CAMERA), "Screenshot permission", false)
                                 .clicked()
@@ -226,7 +226,7 @@ pub fn ui(
         });
     crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
     #[cfg(target_os = "linux")]
-    perm_card(st, &ctx, wayland_backend);
+    perm_card(st, &ctx, wayland_backend, handing_off);
     #[cfg(not(target_os = "linux"))]
     let _ = wayland_backend;
     #[cfg(target_os = "linux")]
@@ -239,16 +239,17 @@ pub fn ui(
     new
 }
 
-/// The first-run card (from the launch-time read) and the menu card, in one modal. Allow and Later settle the marker
-/// (`never` becomes `seen` on Allow); Remove leaves it alone.
+/// The first-run card (from the launch-time read) and the menu card, in one modal. The marker follows
+/// `perm::marker_after`. Esc and a click outside are Later, except while Allow or Remove runs.
 #[cfg(target_os = "linux")]
-fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool) {
+fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool, handing_off: bool) {
     use crate::perm::{self, Choice, Marker};
     if let Some(rx) = &st.onboard_rx {
         match rx.try_recv() {
             Ok(p) => {
                 st.onboard_rx = None;
-                if perm::onboard_at_launch(Marker::None, true, p) {
+                // A late answer never opens over About or a pending handoff: it is dropped (next launch asks again).
+                if perm::onboard_at_launch(Marker::None, true, p) && !st.about && !handing_off {
                     st.perm = Some(perm::CardState::known(p));
                 }
             }
@@ -263,13 +264,13 @@ fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool) {
     let r = egui::Modal::new(egui::Id::unique("perm-card"))
         .frame(crate::about::modal_frame(ctx, p))
         .show(ctx, |ui| perm::card(ui, p, card, false, wayland_backend));
-    let choice = r.inner.or(r.should_close().then_some(Choice::Later));
+    let choice = r
+        .inner
+        .or((r.should_close() && !card.busy()).then_some(Choice::Later));
     let Some(c) = choice else { return };
     st.perm = None;
-    match c {
-        Choice::Allowed => perm::write_marker(Marker::Seen),
-        Choice::Later if perm::read_marker() == Marker::None => perm::write_marker(Marker::Seen),
-        Choice::Later | Choice::Never | Choice::Removed => {}
+    if let Some(next) = perm::marker_after(c, perm::read_marker()) {
+        perm::write_marker(next);
     }
 }
 

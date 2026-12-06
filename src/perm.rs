@@ -18,6 +18,7 @@ use crate::ui::{self, Palette};
 const STORE: &str = "org.freedesktop.impl.portal.PermissionStore";
 const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const GET_TIMEOUT: Duration = Duration::from_secs(2);
+const SPAWN_TIMEOUT: Duration = Duration::from_secs(5);
 const GUARD: Duration = Duration::from_millis(500);
 
 pub const OTHER_ID: &str = "GNOME refused the screenshot although SnipFast is allowed. SnipFast is probably running under another app id here (for example from a terminal or a launcher), or the desktop portal failed.";
@@ -66,9 +67,33 @@ pub fn parse_marker(t: &str) -> Marker {
     }
 }
 
-/// First-run card at Home start. Writes nothing: it repeats each launch until a marker exists.
+/// First-run card at Home start. Only for a permission that is really missing (unset or turned off): an unknown
+/// answer (no store, timeout) gives no card. Writes nothing: it repeats each launch until a marker exists.
 pub fn onboard_at_launch(m: Marker, wayland_session: bool, p: Perm) -> bool {
-    m == Marker::None && wayland_session && p != Perm::Yes
+    m == Marker::None && wayland_session && matches!(p, Perm::Unset | Perm::No)
+}
+
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list; true when one entry is GNOME (any case). Only decides whether
+/// the card and the menu entry are shown, never a permission-store call.
+pub fn is_gnome(desktop: Option<&str>) -> bool {
+    desktop.is_some_and(|d| d.split(':').any(|e| e.eq_ignore_ascii_case("gnome")))
+}
+
+/// Wayland session on GNOME: the only place the card is offered unasked (first run and the menu entry).
+pub fn gnome_wayland() -> bool {
+    crate::platform::wayland() && is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
+}
+
+/// The marker to write after a choice, if it changes. The card has been seen after any choice; `never` stays only
+/// until the user clicks Allow (then `seen`). Used by the failure window and the Home card.
+pub fn marker_after(c: Choice, m: Marker) -> Option<Marker> {
+    match (c, m) {
+        (Choice::Never, _) => Some(Marker::Never),
+        (Choice::Allowed, Marker::Seen) => None,
+        (Choice::Allowed, _) => Some(Marker::Seen),
+        (Choice::Later | Choice::Removed, Marker::None) => Some(Marker::Seen),
+        (Choice::Later | Choice::Removed, _) => None,
+    }
 }
 
 /// What a refused silent screenshot shows. A card (with Allow) only when the store says `no` or unset.
@@ -117,7 +142,7 @@ fn allow() -> Result<(), String> {
         )
         .await
         .map(drop)
-        .map_err(|e| e.to_string())
+        .map_err(|_| STORE_ERR.to_string())
     })
 }
 
@@ -137,7 +162,7 @@ fn remove() -> Result<(), String> {
         )
         .await
         .map(drop)
-        .map_err(|e| e.to_string())
+        .map_err(|_| STORE_ERR.to_string())
     })
 }
 
@@ -219,8 +244,17 @@ pub fn write_marker(m: Marker) {
 // ---- the card --------------------------------------------------------------------------------------------------
 
 pub const CARD_W: f32 = 480.0;
+/// Start height of the failure window; it then follows the card.
+const FAILURE_H: f32 = 320.0;
 
-const CONSENT: &str = "Allow SnipFast to take screenshots. GNOME will stop asking before SnipFast captures your screen. SnipFast only captures when you start a snip (app, shortcut or tray). This applies to anything that runs as io.github.codewithbalaji.SnipFast, including the Flatpak. It stays until you remove it, also after you uninstall SnipFast. To remove it: More > Screenshot permission > Remove, or the command below.";
+const CONSENT: [&str; 3] = [
+    "Allow SnipFast to take screenshots without GNOME asking. It only captures when you start a snip.",
+    "This covers anything that runs as io.github.codewithbalaji.SnipFast, including the Flatpak.",
+    "It stays until you remove it, also after you uninstall SnipFast: More > Screenshot permission > Remove.",
+];
+
+const STORE_ERR: &str = "Could not reach the permission store.";
+const TIMEOUT_ERR: &str = "The permission store did not answer.";
 
 const STORE_CALL: &str = "gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore";
 
@@ -288,6 +322,11 @@ impl CardState {
         }
     }
 
+    /// Allow or Remove is running: the card must not close, or the result would be lost.
+    pub fn busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
     /// True when the buttons may be clicked: `GUARD` after they were last (re)drawn.
     fn touch(&mut self, now: Instant, set: Buttons) -> bool {
         if self.set != Some(set) {
@@ -318,11 +357,19 @@ pub fn wayland_backend(frame: &eframe::Frame) -> bool {
 fn spawn(act: Act, st: &mut CardState) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        // The only two callers of allow() and remove().
-        let _ = tx.send(match act {
-            Act::Allow => allow(),
-            Act::Remove => remove(),
+        let (itx, irx) = mpsc::channel();
+        std::thread::spawn(move || {
+            // The only two callers of allow() and remove().
+            let _ = itx.send(match act {
+                Act::Allow => allow(),
+                Act::Remove => remove(),
+            });
         });
+        // A late answer is harmless: both calls are idempotent.
+        let _ = tx.send(
+            irx.recv_timeout(SPAWN_TIMEOUT)
+                .unwrap_or_else(|_| Err(TIMEOUT_ERR.to_string())),
+        );
     });
     st.err = None;
     st.busy = Some((act, rx));
@@ -366,7 +413,9 @@ pub fn card(
     ui.set_width(CARD_W);
     ui.spacing_mut().item_spacing.y = 8.0;
     crate::about::semibold(ui, "Screenshot permission", p);
-    ui.label(CONSENT);
+    for line in CONSENT {
+        ui.label(line);
+    }
     if st.perm == Some(Perm::No) {
         ui.label("You turned this off earlier.");
     }
@@ -378,24 +427,15 @@ pub fn card(
         Some(Perm::Unknown) => "Unknown",
     };
     ui.label(format!("Status: {status}"));
-    for (what, cmd) in [("Allow:", grant_cmd()), ("Remove:", revoke_cmd())] {
-        ui.label(RichText::new(what).color(p.text_dim));
-        ui.label(RichText::new(cmd).monospace().size(12.0));
-    }
-    if !wayland_backend && st.perm != Some(Perm::Yes) {
+    if !wayland_backend {
         // XWayland windows can be clicked by any X11 client, so the buttons are not offered there.
         ui.label(
-            RichText::new("This window is not on the Wayland backend, so it cannot change the permission. Use the command above.")
+            RichText::new("This window is not on the Wayland backend, so it cannot change the permission. Use the commands below.")
                 .color(p.text_dim),
         );
     }
     if let Some(e) = &st.err {
-        ui.label(
-            RichText::new(format!(
-                "Could not save it: {e}. Use the command above instead."
-            ))
-            .color(p.accent),
-        );
+        ui.label(RichText::new(format!("{e} Use the commands below.")).color(p.accent));
     }
     ui.add_space(6.0);
     let known = st.perm;
@@ -417,7 +457,7 @@ pub fn card(
                 }
             }
             if set.remove
-                && ui::icon_text_button(ui, ui::DISMISS, None, "Remove", "Remove the permission")
+                && ui::icon_text_button(ui, ui::ERASER, None, "Remove", "Remove the permission")
                     .clicked()
             {
                 spawn(Act::Remove, st);
@@ -443,10 +483,40 @@ pub fn card(
             ui.label(RichText::new("Saving...").color(p.text_dim));
         }
     });
+    // Below the buttons, so opening it never moves a button under the pointer. Open by force when the buttons are
+    // hidden or a store call failed: the commands are then the only way.
+    let force = (!wayland_backend || st.err.is_some()).then_some(true);
+    egui::CollapsingHeader::new("Manual commands (gdbus)")
+        .id_salt("perm-cmds")
+        .open(force)
+        .show(ui, |ui| {
+            for (what, cmd) in [("Allow:", grant_cmd()), ("Remove:", revoke_cmd())] {
+                ui.label(RichText::new(what).color(p.text_dim));
+                command_row(ui, &cmd);
+            }
+        });
     if !on || st.get_rx.is_some() || set.busy {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
     choice
+}
+
+/// One command on one monospace line (scrolls sideways, all of it selectable) and a Copy button.
+fn command_row(ui: &mut Ui, cmd: &str) {
+    ui.horizontal(|ui| {
+        egui::ScrollArea::horizontal()
+            .id_salt(cmd.len())
+            .max_width(CARD_W - 40.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(cmd).monospace().size(12.0))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+            });
+        if ui::icon_button(ui, ui::COPY, "Copy the command").clicked() {
+            ui.ctx().copy_text(cmd.to_string());
+        }
+    });
 }
 
 // ---- the window for a refused snip -----------------------------------------------------------------------------
@@ -463,33 +533,32 @@ pub fn after_denied() -> bool {
             false
         }
         Denied::Card { .. } => match failure_window(p) {
-            Choice::Allowed => {
-                write_marker(Marker::Seen);
-                true
-            }
-            Choice::Never => {
-                write_marker(Marker::Never);
+            // The window could not open: nothing was seen, so no marker; say it as text.
+            None => {
+                crate::report(crate::platform::DENIED);
                 false
             }
-            Choice::Later | Choice::Removed => {
-                if m == Marker::None {
-                    write_marker(Marker::Seen);
+            Some(c) => {
+                if let Some(next) = marker_after(c, m) {
+                    write_marker(next);
                 }
-                false
+                c == Choice::Allowed
             }
         },
     }
 }
 
-fn failure_window(p: Perm) -> Choice {
+/// `None` when the window could not be opened.
+fn failure_window(p: Perm) -> Option<Choice> {
     use std::{cell::Cell, rc::Rc};
     let out = Rc::new(Cell::new(Choice::Later));
     let (out2, mut st, mut installed) = (out.clone(), CardState::known(p), false);
+    let mut height = FAILURE_H;
     let viewport = egui::ViewportBuilder::default()
         .with_title("SnipFast")
         .with_app_id(APP_ID)
         .with_icon(crate::brand::window_icon())
-        .with_inner_size([CARD_W + 40.0, 490.0])
+        .with_inner_size([CARD_W + 40.0, FAILURE_H])
         .with_resizable(false);
     let res = eframe::run_ui_native(
         "snipfast",
@@ -504,6 +573,7 @@ fn failure_window(p: Perm) -> Choice {
             }
             let pal = ui::pal(ui.visuals());
             let backend = wayland_backend(frame);
+            let mut content_h = 0.0;
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -515,16 +585,34 @@ fn failure_window(p: Perm) -> Choice {
                         out2.set(c);
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
+                    content_h = ui.min_rect().height();
                 });
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            // Fit the window to the card (fonts, the open command section, an error line).
+            let want = (content_h + 40.0).ceil().max(FAILURE_H);
+            if (want - height).abs() > 1.0 {
+                height = want;
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    CARD_W + 40.0,
+                    want,
+                )));
+            }
+            // While Allow or Remove runs the window stays: its result must reach the card.
+            if st.busy() {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+            } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         },
     );
-    if let Err(e) = res {
-        eprintln!("snipfast: could not show the permission window: {e}");
+    match res {
+        Ok(()) => Some(out.get()),
+        Err(e) => {
+            eprintln!("snipfast: could not show the permission window: {e}");
+            None
+        }
     }
-    out.get()
 }
 
 #[cfg(test)]
@@ -615,10 +703,43 @@ mod tests {
         for m in [Marker::None, Seen, Never] {
             for w in [false, true] {
                 for p in [Yes, No, Unset, Unknown] {
-                    let want = m == Marker::None && w && p != Yes;
+                    let want = m == Marker::None && w && matches!(p, No | Unset);
                     assert_eq!(onboard_at_launch(m, w, p), want, "{m:?} {w} {p:?}");
                 }
             }
+        }
+        assert!(!onboard_at_launch(Marker::None, true, Unknown));
+    }
+
+    #[test]
+    fn gnome_desktop_list() {
+        assert!(is_gnome(Some("GNOME")));
+        assert!(is_gnome(Some("ubuntu:GNOME")));
+        assert!(is_gnome(Some("X-Cinnamon:gnome")));
+        for no in [
+            None,
+            Some(""),
+            Some("KDE"),
+            Some("GNOME-Flashback"),
+            Some("xgnome"),
+        ] {
+            assert!(!is_gnome(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn marker_after_table() {
+        use Choice::*;
+        use Marker::{Never as MN, None as M0, Seen as MS};
+        assert_eq!(marker_after(Never, M0), Some(MN));
+        assert_eq!(marker_after(Never, MS), Some(MN));
+        assert_eq!(marker_after(Allowed, M0), Some(MS));
+        assert_eq!(marker_after(Allowed, MN), Some(MS));
+        assert_eq!(marker_after(Allowed, MS), None);
+        for c in [Later, Removed] {
+            assert_eq!(marker_after(c, M0), Some(MS));
+            assert_eq!(marker_after(c, MS), None);
+            assert_eq!(marker_after(c, MN), None); // Later never undoes "don't ask again"
         }
     }
 
@@ -702,6 +823,9 @@ mod tests {
             g.contains(&format!(" screenshot {APP_ID} \"['yes']\"")) && g.contains("SetPermission")
         );
         assert!(r.ends_with(&format!("DeletePermission screenshot screenshot {APP_ID}")));
-        assert!(CONSENT.contains(APP_ID));
+        let consent = CONSENT.join(" ");
+        for must in [APP_ID, "including the Flatpak", "uninstall", "Remove"] {
+            assert!(consent.contains(must), "consent text lost {must:?}");
+        }
     }
 }
