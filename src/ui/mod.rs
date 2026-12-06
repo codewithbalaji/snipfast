@@ -1,8 +1,5 @@
-//! Windows 11 style theme, icon font and toolbar widgets. Depends only on eframe, so the UI gallery example can
-//! include this folder with `#[path]`.
-//!
-//! The dark palette is measured from the reference screenshots (125 % scaling). The light palette is NOT measured:
-//! it uses the WinUI 11 light defaults from memory. The flyout and pill colours are estimates in both themes.
+//! Theme (dark and light palettes), icon font and toolbar widgets. Depends only on eframe, so the UI gallery example
+//! can include this folder with `#[path]`.
 mod icon;
 mod widgets;
 
@@ -47,6 +44,11 @@ pub struct Palette {
     pub ring_inner: Color32,
 }
 
+/// SnipFast accent (underline, selected-row bar, focus ring, New icon). Contrast on the bar/button backgrounds:
+/// dark 5.3 to 6.5:1, light 3.1 to 3.6:1 (graphics only: the accent is never used for text).
+const ACCENT_DARK: u32 = 0xFF7A45;
+const ACCENT_LIGHT: u32 = 0xE8590C;
+
 const fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
@@ -61,7 +63,7 @@ pub static DARK: Palette = Palette {
     seg_border: rgb(0x2C2C2C),
     seg_sel: rgb(0x2A2A2A),
     seg_sel_border: rgb(0x3C3C3C),
-    accent: rgb(0x4CC2FF),
+    accent: rgb(ACCENT_DARK),
     sep: rgb(0x313131),
     text: Color32::WHITE,
     text_dim: rgb(0xC5C5C5),
@@ -73,7 +75,6 @@ pub static DARK: Palette = Palette {
     ring_inner: rgb(0x454545),
 };
 
-/// WinUI 11 light defaults, not measured from screenshots.
 pub static LIGHT: Palette = Palette {
     bar: rgb(0xF3F3F3),
     home: rgb(0xF9F9F9),
@@ -84,7 +85,7 @@ pub static LIGHT: Palette = Palette {
     seg_border: rgb(0xE0E0E0),
     seg_sel: rgb(0xFFFFFF),
     seg_sel_border: rgb(0xD6D6D6),
-    accent: rgb(0x0067C0),
+    accent: rgb(ACCENT_LIGHT),
     sep: rgb(0xE0E0E0),
     text: rgb(0x1A1A1A),
     text_dim: rgb(0x5C5C5C),
