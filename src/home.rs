@@ -18,6 +18,7 @@ pub fn mode_label(m: Mode) -> &'static str {
         Mode::Window => "Window",
         Mode::Free => "Freeform",
         Mode::Full => "Full screen",
+        Mode::Video => "Video",
     }
 }
 
@@ -35,8 +36,14 @@ pub fn new_controls(ui: &mut egui::Ui, mode: &mut Mode, delay: &mut u32, window:
     egui::ComboBox::from_id_salt("snip_mode")
         .selected_text(mode_label(*mode))
         .show_ui(ui, |ui| {
-            for m in [Mode::Rect, Mode::Window, Mode::Full, Mode::Free] {
-                if m == Mode::Window && !window {
+            for m in [
+                Mode::Rect,
+                Mode::Window,
+                Mode::Full,
+                Mode::Free,
+                Mode::Video,
+            ] {
+                if m == Mode::Window && !window || m == Mode::Video && !cfg!(target_os = "linux") {
                     continue;
                 }
                 let r = ui.selectable_value(mode, m, mode_label(m));

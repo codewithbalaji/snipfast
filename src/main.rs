@@ -11,6 +11,8 @@ mod home;
 mod ocr;
 mod overlay;
 mod platform;
+#[cfg(target_os = "linux")]
+mod record;
 mod shot;
 
 use eframe::egui;
@@ -24,7 +26,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snip [--mode rect|window|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full] [--delay 0..30]\n       snip --daemon                                                       tray and global hotkey (Linux)\n       snip --help | --version";
+const USAGE: &str = "usage: snip [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snip --daemon                                                       tray and global hotkey (Linux)\n       snip --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +35,8 @@ pub enum Mode {
     Window,
     Free,
     Full,
+    /// Screen recording (Linux): drag an area or press Full, then Start.
+    Video,
 }
 
 impl Mode {
@@ -43,6 +47,7 @@ impl Mode {
             Mode::Window => "window",
             Mode::Free => "free",
             Mode::Full => "full",
+            Mode::Video => "video",
         }
     }
 }
@@ -84,15 +89,16 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
             "--mode" => {
                 let v = args
                     .next()
-                    .ok_or("--mode needs a value (rect, window, free or full)")?;
+                    .ok_or("--mode needs a value (rect, window, free, full or video)")?;
                 a.mode = match v.as_str() {
                     "rect" => Mode::Rect,
                     "window" => Mode::Window,
                     "free" => Mode::Free,
                     "full" => Mode::Full,
+                    "video" => Mode::Video,
                     _ => {
                         return Err(format!(
-                            "bad mode '{v}' (expected rect, window, free or full)"
+                            "bad mode '{v}' (expected rect, window, free, full or video)"
                         ));
                     }
                 };
@@ -131,6 +137,8 @@ fn window_ok(clipboard_history: bool, wayland: bool) -> bool {
 pub fn window_allowed(cfg: &config::Config) -> bool {
     window_ok(cfg.clipboard_history, platform::wayland())
 }
+
+const NO_VIDEO: &str = "Video recording is not available on Windows yet";
 
 const WINDOW_REFUSED: &str = "window mode on Wayland uses GNOME's screenshot tool, which keeps clipboard history; it is off because clipboard_history = false";
 
@@ -277,6 +285,10 @@ fn show_error(msg: &str) {
 
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
 fn run_capture(args: Args) -> ExitCode {
+    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
+        report(NO_VIDEO);
+        return ExitCode::from(EXIT_USAGE);
+    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
@@ -371,6 +383,10 @@ fn run_capture(args: Args) -> ExitCode {
 
 /// The main window (screen-1): New starts `snip --capture ... --return` and this process ends.
 fn run_home(args: Args) -> ExitCode {
+    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
+        report(NO_VIDEO);
+        return ExitCode::from(EXIT_USAGE);
+    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
@@ -467,6 +483,9 @@ mod args_tests {
         assert_eq!(p("--mode free --delay 5"), home(Mode::Free, 5));
         assert_eq!(p("--capture --mode full --delay 30"), cap(Mode::Full, 30));
         assert_eq!(p("--capture --delay 0"), cap(Mode::Rect, 0));
+        assert_eq!(p("--capture --mode video"), cap(Mode::Video, 0));
+        assert_eq!(p("--mode video --delay 3"), home(Mode::Video, 3));
+        assert!(p("--mode VIDEO").is_err());
     }
 
     #[test]
@@ -484,7 +503,13 @@ mod args_tests {
 
     #[test]
     fn child_args_round_trip_through_parse_args() {
-        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
             for d in [0, 3, 5, 10, 30] {
                 let ret = Ok(Cmd::Capture(Args {
                     mode: m,
@@ -508,8 +533,15 @@ mod args_tests {
             "window",
             "free",
             "full",
+            "video",
         ];
-        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
             for a in child_args(true, m, 7)
                 .into_iter()
                 .chain(child_args(false, m, 7))
@@ -546,7 +578,13 @@ mod args_tests {
 
     #[test]
     fn daemon_args_parse_as_capture_without_return() {
-        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
             assert_eq!(parse_args(daemon_args(m).into_iter()), cap(m, 0));
             assert_eq!(daemon_args(m), ["--capture", "--mode", m.as_str()]);
         }
@@ -616,7 +654,13 @@ mod args_tests {
 
     #[test]
     fn args_mode_as_str_roundtrip() {
-        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
             assert_eq!(p(&format!("--mode {}", m.as_str())), home(m, 0));
         }
     }

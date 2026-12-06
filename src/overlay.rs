@@ -379,6 +379,14 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
             .show(&ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        if st.mode == Mode::Video {
+                            // Recording: drag an area, or Full for this (the first) monitor.
+                            ui.label("Video");
+                            full = ui.button("Full").clicked();
+                            ui.separator();
+                            close = ui.button("Close").clicked();
+                            return;
+                        }
                         ui.selectable_value(&mut st.mode, Mode::Rect, "Rect");
                         if st.window_ok {
                             let mut r = ui.selectable_label(st.mode == Mode::Window, "Window");
@@ -411,7 +419,12 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     if full {
         return OverlayResult::Done {
             sel: Selection::Full,
-            mon: full_rect(shot),
+            // Video records one screen: the monitor this toolbar is on (index 0), not the whole desktop.
+            mon: if st.mode == Mode::Video {
+                mon
+            } else {
+                full_rect(shot)
+            },
             ppp,
         };
     }
@@ -655,6 +668,10 @@ mod tests {
         assert_eq!(
             OverlayState::new(vec![MON], None, Mode::Window, false).mode(),
             Mode::Rect
+        );
+        assert_eq!(
+            OverlayState::new(vec![MON], None, Mode::Video, true).mode(),
+            Mode::Video
         );
     }
 

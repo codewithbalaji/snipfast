@@ -118,6 +118,10 @@ mod tests {
             parse("default_mode = \"full\"").unwrap().default_mode,
             crate::Mode::Full
         );
+        assert_eq!(
+            parse("default_mode = \"video\"").unwrap().default_mode,
+            crate::Mode::Video
+        );
         assert_eq!(parse("hotkey = \"\"").unwrap().hotkey, "");
         assert!(parse("default_mode = \"FULL\"").is_err());
         assert!(parse("default_mode = \"bogus\"").is_err());

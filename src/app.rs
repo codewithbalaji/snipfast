@@ -6,6 +6,8 @@ use crate::config::Config;
 use crate::editor::{self, EditorAction, EditorState};
 use crate::home::{self, HomeState};
 use crate::overlay::{self, OverlayResult, OverlayState};
+#[cfg(target_os = "linux")]
+use crate::shot::PxRect;
 use crate::shot::{MonRect, Selection, Shot, cut, fits};
 use eframe::egui::{self, ViewportCommand as VC};
 use std::time::{Duration, Instant};
@@ -49,8 +51,14 @@ pub struct App<'a> {
 enum Stage {
     Home(HomeState),
     // The Shot lives only here, so it is freed when the editor takes over.
-    Overlay { st: Box<OverlayState>, shot: Shot },
+    Overlay {
+        st: Box<OverlayState>,
+        shot: Shot,
+    },
     Editor(Box<EditorState>),
+    /// Video: the same window as a small recording window (Linux).
+    #[cfg(target_os = "linux")]
+    Record(Box<crate::record::RecState>),
 }
 
 impl<'a> App<'a> {
@@ -148,6 +156,12 @@ enum Act {
         mon: MonRect,
         ppp: f32,
     },
+    /// Video mode: an area (or a whole monitor) to record. `rect` is in image px, `mon` is the monitor it is on.
+    #[cfg(target_os = "linux")]
+    Record {
+        rect: PxRect,
+        mon: MonRect,
+    },
 }
 
 /// While a handoff is pending nothing counts, whichever viewport it came from. Esc with `--return` goes back
@@ -165,7 +179,42 @@ fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32)
             done: false,
         },
         OverlayResult::Cancel => Act::Close,
+        #[cfg(target_os = "linux")]
+        OverlayResult::Done { sel, mon, .. } if mode == Mode::Video => match sel {
+            Selection::Rect(rect) => Act::Record { rect, mon },
+            Selection::Full => Act::Record {
+                rect: PxRect {
+                    x: mon.x,
+                    y: mon.y,
+                    w: mon.w,
+                    h: mon.h,
+                },
+                mon,
+            },
+            Selection::Free(_) => Act::None,
+        },
         OverlayResult::Done { sel, mon, ppp } => Act::Cut { sel, mon, ppp },
+    }
+}
+
+/// Overlay -> small always-on-top recording window (same root viewport). Minimise and maximise are off: the timer
+/// is the only recording indicator on X11, so it must stay visible (S3).
+#[cfg(target_os = "linux")]
+fn morph_to_recorder(ctx: &egui::Context) {
+    for c in [
+        VC::Fullscreen(false),
+        VC::Decorations(true),
+        VC::Resizable(false),
+        VC::EnableButtons {
+            close: true,
+            minimized: false,
+            maximize: false,
+        },
+        VC::InnerSize(egui::vec2(340.0, 130.0)),
+        VC::WindowLevel(egui::WindowLevel::AlwaysOnTop),
+        VC::Title("Snip recording".into()),
+    ] {
+        ctx.send_viewport_cmd(c);
     }
 }
 
@@ -188,6 +237,8 @@ impl eframe::App for App<'_> {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut start = None;
+        #[cfg(target_os = "linux")]
+        let mut record = None;
         if let Some(h) = &mut self.handoff {
             // Pending handoff: nothing the user does counts any more; close as soon as the token (or the deadline) is in.
             ui.disable();
@@ -227,6 +278,14 @@ impl eframe::App for App<'_> {
                 }
                 None
             }
+            #[cfg(target_os = "linux")]
+            Stage::Record(st) => {
+                if crate::record::ui(st, ui) {
+                    ctx.send_viewport_cmd(VC::Close);
+                }
+                self.out.exit = st.exit_code();
+                None
+            }
             Stage::Overlay { st, shot } => {
                 // Root window = monitor 0; the others are immediate viewports shown every pass (else egui closes them).
                 let mut res = overlay::ui(st, ui, shot, 0);
@@ -259,6 +318,11 @@ impl eframe::App for App<'_> {
                         start = Some((args, done));
                         None
                     }
+                    #[cfg(target_os = "linux")]
+                    Act::Record { rect, mon } => {
+                        record = Some((rect, mon));
+                        None
+                    }
                     Act::Cut { sel, mon, ppp } => {
                         let img = cut(shot, &mon, &sel).filter(|i| {
                             let ok = fits(i.width(), i.height());
@@ -279,6 +343,16 @@ impl eframe::App for App<'_> {
         };
         if let Some((args, done)) = start {
             self.start_handoff(frame, args, done);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((rect, mon)) = record {
+            // Free the desktop image and the overlay textures first (the recording window needs neither).
+            self.stage = Stage::Home(HomeState {
+                mode: args.mode,
+                delay: args.delay,
+            });
+            morph_to_recorder(&ctx);
+            self.stage = Stage::Record(Box::new(crate::record::RecState::new(rect, mon)));
         }
         if let Some((img, mode, ppp)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));
@@ -373,5 +447,55 @@ mod tests {
         }
         assert!(matches!(r(done(), false, false), Act::Cut { .. }));
         assert!(matches!(r(done(), false, true), Act::Cut { .. }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn route_video_records() {
+        let r = |res, hand| route(res, hand, false, Mode::Video, 0);
+        let mon = MonRect {
+            x: 10,
+            y: 20,
+            w: 300,
+            h: 200,
+        };
+        // Full (the toolbar button) records the whole monitor it carries.
+        let full = OverlayResult::Done {
+            sel: Selection::Full,
+            mon,
+            ppp: 1.0,
+        };
+        let Act::Record { rect, mon: m } = r(full, false) else {
+            panic!("not a recording")
+        };
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (10, 20, 300, 200));
+        assert_eq!(m, mon);
+        let drag = OverlayResult::Done {
+            sel: Selection::Rect(PxRect {
+                x: 50,
+                y: 60,
+                w: 100,
+                h: 80,
+            }),
+            mon,
+            ppp: 1.0,
+        };
+        let Act::Record { rect, .. } = r(drag, false) else {
+            panic!("not a recording")
+        };
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (50, 60, 100, 80));
+        assert!(matches!(r(done(), true), Act::None), "handoff pending");
+        // A polygon has no meaning for a recording.
+        let free = OverlayResult::Done {
+            sel: Selection::Free(vec![]),
+            mon,
+            ppp: 1.0,
+        };
+        assert!(matches!(r(free, false), Act::None));
+        // Other modes still cut.
+        assert!(matches!(
+            route(done(), false, false, Mode::Rect, 0),
+            Act::Cut { .. }
+        ));
     }
 }
