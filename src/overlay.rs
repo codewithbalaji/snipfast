@@ -46,6 +46,9 @@ pub struct OverlayState {
     /// Per monitor: since when its size has been unknown or mismatched. Reset on a match; the warning
     /// waits 1 s because winit reports the size (and on Wayland the fractional scale) a frame or two late.
     bad_since: Vec<Option<std::time::Instant>>,
+    /// The windows are X11 windows (video, also under XWayland) while the session is Wayland: sizes are then in X px,
+    /// not the compositor's logical size.
+    ui_x11: bool,
 }
 
 impl OverlayState {
@@ -71,7 +74,14 @@ impl OverlayState {
             hover: None,
             window_ok,
             warned: false,
+            ui_x11: false,
         }
+    }
+
+    /// The video overlay runs as an X11 client even on a Wayland session (the bar must be placeable and stay on top).
+    pub fn x11(mut self, on: bool) -> Self {
+        self.ui_x11 = on;
+        self
     }
 
     pub fn mons(&self) -> &[MonRect] {
@@ -104,6 +114,12 @@ pub fn viewport(i: usize) -> egui::ViewportBuilder {
         .with_decorations(false)
         .with_monitor(i)
         .with_window_level(egui::WindowLevel::AlwaysOnTop)
+}
+
+/// The video capture: the same overlay window, but transparent from creation (a window cannot become transparent
+/// later), because the root window turns into the rounded recording bar.
+pub fn viewport_video(i: usize) -> egui::ViewportBuilder {
+    viewport(i).with_transparent(true)
 }
 
 /// Does the window's monitor (winit's size in points, times its scale) look like the captured `mon`?
@@ -262,7 +278,13 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
 
     let size = ctx.input(|inp| inp.viewport().monitor_size);
     let logical = st.logical.as_ref().and_then(|l| l.get(i).copied());
-    let matches = monitor_matches(size, ppp, &mon, logical, crate::platform::wayland());
+    let matches = monitor_matches(
+        size,
+        ppp,
+        &mon,
+        logical,
+        crate::platform::wayland() && !st.ui_x11,
+    );
     let bad_long = if matches {
         st.bad_since[i] = None;
         false
@@ -492,6 +514,27 @@ mod tests {
     };
     fn view() -> Rect {
         Rect::from_min_size(Pos2::ZERO, egui::vec2(1536.0, 864.0))
+    }
+
+    #[test]
+    fn video_window_is_transparent_and_photo_is_not() {
+        assert_eq!(viewport_video(0).transparent, Some(true));
+        assert_ne!(viewport(0).transparent, Some(true));
+    }
+
+    #[test]
+    fn x11_ui_on_a_wayland_session_compares_in_x_px() {
+        // 1920x1080 X monitor at ppp 1.25: winit reports 1536x864 pt.
+        let sz = Some(egui::vec2(1536.0, 864.0));
+        assert!(monitor_matches(sz, 1.25, &MON, None, false));
+        // The compositor's logical size (1536x864 at scale 1.25) would not match in X px with the Wayland rule when
+        // the logical size is something else: the X11 flag selects the px rule.
+        assert!(!monitor_matches(sz, 1.25, &MON, Some([1280, 720]), true));
+        assert!(
+            OverlayState::new(vec![MON], None, Mode::Video, true)
+                .x11(true)
+                .ui_x11
+        );
     }
 
     #[test]

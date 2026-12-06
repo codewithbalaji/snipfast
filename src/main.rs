@@ -14,6 +14,8 @@ mod ocr;
 mod overlay;
 mod platform;
 #[cfg(target_os = "linux")]
+mod recbar;
+#[cfg(target_os = "linux")]
 mod record;
 mod shot;
 mod ui;
@@ -145,6 +147,11 @@ pub fn window_allowed(cfg: &config::Config) -> bool {
 }
 
 const NO_VIDEO: &str = "Video recording is coming soon on Windows";
+
+/// Video runs as an X11 client (XWayland on a Wayland session): only X11 windows can be placed, stay on top and be
+/// click-through on GNOME. The recording itself still uses the portal on Wayland.
+#[cfg(target_os = "linux")]
+const NO_XWAYLAND: &str = "Video recording needs XWayland (DISPLAY is not set)";
 
 const WINDOW_REFUSED: &str = "window mode on Wayland uses GNOME's screenshot tool, which keeps clipboard history; it is off because clipboard_history = false";
 
@@ -314,6 +321,11 @@ fn run_capture(args: Args) -> ExitCode {
         report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
+    #[cfg(target_os = "linux")]
+    if args.mode == Mode::Video && std::env::var_os("DISPLAY").is_none() {
+        report(NO_XWAYLAND);
+        return ExitCode::from(EXIT_CAPTURE);
+    }
     if args.ret {
         // The main window that started us is still closing: keep it and its animation out of the shot.
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -375,14 +387,26 @@ fn run_capture(args: Args) -> ExitCode {
     } else {
         (
             app::App::overlay(shot, args, &cfg, &mut out, &mut clip),
-            overlay::viewport(0),
+            if args.mode == Mode::Video {
+                overlay::viewport_video(0)
+            } else {
+                overlay::viewport(0)
+            },
         )
     };
     // No persistence: eframe's `persistence` feature is off, so nothing is written.
-    let opts = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut opts = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    #[cfg(target_os = "linux")]
+    if args.mode == Mode::Video {
+        opts.event_loop_builder = Some(Box::new(|b| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            b.with_x11();
+        }));
+    }
     let res = eframe::run_native(
         "snipfast",
         opts,

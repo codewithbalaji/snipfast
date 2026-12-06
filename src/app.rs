@@ -56,7 +56,7 @@ enum Stage {
         shot: Shot,
     },
     Editor(Box<EditorState>),
-    /// Video: the same window as a small recording window (Linux).
+    /// Video: the same window as the floating recording bar (Linux).
     #[cfg(target_os = "linux")]
     Record(Box<crate::record::RecState>),
 }
@@ -71,12 +71,15 @@ impl<'a> App<'a> {
     ) -> Self {
         App {
             stage: Stage::Overlay {
-                st: Box::new(OverlayState::new(
-                    shot.monitors.clone(),
-                    shot.logical.clone(),
-                    args.mode,
-                    crate::window_allowed(cfg),
-                )),
+                st: Box::new(
+                    OverlayState::new(
+                        shot.monitors.clone(),
+                        shot.logical.clone(),
+                        args.mode,
+                        crate::window_allowed(cfg),
+                    )
+                    .x11(args.mode == Mode::Video && cfg!(target_os = "linux")),
+                ),
                 shot,
             },
             cfg,
@@ -202,22 +205,21 @@ fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32)
     }
 }
 
-/// Overlay -> small always-on-top recording window (same root viewport). Minimise and maximise are off: the timer
-/// is the only recording indicator on X11, so it must stay visible (S3).
+/// Overlay -> the floating recording bar (same root viewport, an X11 window): undecorated, fixed size, on top. The bar
+/// sizes and places itself from its first frames (`recbar::Win`), once the fullscreen is really gone. It has no
+/// minimise or maximise: the bar is the recording indicator on X11.
 #[cfg(target_os = "linux")]
-fn morph_to_recorder(ctx: &egui::Context) {
+fn morph_to_bar(ctx: &egui::Context) {
     for c in [
         VC::Fullscreen(false),
-        VC::Decorations(true),
+        VC::Decorations(false),
         VC::Resizable(false),
         VC::EnableButtons {
             close: true,
             minimized: false,
             maximize: false,
         },
-        VC::InnerSize(egui::vec2(340.0, 130.0)),
         VC::WindowLevel(egui::WindowLevel::AlwaysOnTop),
-        VC::Title("SnipFast recording".into()),
     ] {
         ctx.send_viewport_cmd(c);
     }
@@ -239,11 +241,29 @@ fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
 }
 
 impl eframe::App for App<'_> {
+    /// The video overlay and the bar are transparent windows (the overlay dims with alpha, the bar has rounded
+    /// corners); everything else keeps eframe's default.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        #[cfg(target_os = "linux")]
+        let clear = match &self.stage {
+            Stage::Record(_) => true,
+            Stage::Overlay { st, .. } => st.mode() == Mode::Video,
+            _ => false,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let clear = false;
+        if clear {
+            [0.0; 4]
+        } else {
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut start = None;
         #[cfg(target_os = "linux")]
-        let mut record = None;
+        let mut record: Option<crate::recbar::Geo> = None;
         if let Some(h) = &mut self.handoff {
             // Pending handoff: nothing the user does counts any more; close as soon as the token (or the deadline) is in.
             ui.disable();
@@ -288,6 +308,7 @@ impl eframe::App for App<'_> {
                 if crate::record::ui(st, ui) {
                     ctx.send_viewport_cmd(VC::Close);
                 }
+                crate::recbar::show_border(&ctx, &st.border());
                 self.out.exit = st.exit_code();
                 None
             }
@@ -325,7 +346,7 @@ impl eframe::App for App<'_> {
                     }
                     #[cfg(target_os = "linux")]
                     Act::Record { rect, mon } => {
-                        record = Some((rect, mon));
+                        record = Some(crate::recbar::Geo::for_overlay(rect, mon, st.mons()));
                         None
                     }
                     Act::Cut { sel, mon, ppp } => {
@@ -350,11 +371,11 @@ impl eframe::App for App<'_> {
             self.start_handoff(frame, args, done);
         }
         #[cfg(target_os = "linux")]
-        if let Some((rect, mon)) = record {
-            // Free the desktop image and the overlay textures first (the recording window needs neither).
+        if let Some(geo) = record {
+            // Free the desktop image and the overlay textures first (the bar needs neither).
             self.stage = Stage::Home(HomeState::new(args.mode, args.delay, Vec::new()));
-            morph_to_recorder(&ctx);
-            self.stage = Stage::Record(Box::new(crate::record::RecState::new(rect, mon)));
+            morph_to_bar(&ctx);
+            self.stage = Stage::Record(Box::new(crate::record::RecState::new(geo)));
         }
         if let Some((img, mode, ppp)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));

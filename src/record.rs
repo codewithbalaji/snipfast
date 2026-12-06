@@ -5,7 +5,9 @@
 //! The output path, restore token and node id are never logged (S15) and the path never reaches GStreamer (S13).
 use crate::child;
 use crate::daemon::{private_dir, valid_token};
+use crate::recbar::{self, Geo};
 use crate::shot::{MonRect, PxRect};
+use crate::ui;
 use eframe::egui::{self, ViewportCommand as VC};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -316,7 +318,6 @@ fn next_step(check: Shared, token_used: bool) -> Next {
 /// video). Centred on the area, `BAR_GAP` above it if that fits on the monitor, else below, else inside its top
 /// edge; always clamped to the monitor. Checked in u64, so no overflow at the u32 edge. The caller divides by the
 /// pixels-per-point for `OuterPosition`.
-#[allow(dead_code)] // used by the bar UI
 pub fn bar_place(area: PxRect, mon: MonRect, bar: (u32, u32)) -> (u32, u32, bool) {
     let u = |v: u32| u64::from(v);
     let (bw, bh, gap) = (u(bar.0), u(bar.1), u64::from(BAR_GAP));
@@ -821,24 +822,20 @@ fn start_job(job: Job) -> mpsc::Receiver<Result<Recorder, String>> {
     rx
 }
 
-// ---- window ----------------------------------------------------------------------------------------------------
+// ---- bar ------------------------------------------------------------------------------------------------------
 
-type Ready = (PathBuf, PxRect, MonRect, bool);
-
-pub enum RecState {
-    /// The save dialog is open.
+/// Where the bar is in its life. The area, the audio choice and the collapsed flag live in `RecState`, not here.
+enum Step {
+    /// `[Start] size | mic | sound | cancel`: nothing is recorded yet.
+    Armed,
+    /// Start was pressed: the save dialog is open (the bar stays).
     Path {
         rx: mpsc::Receiver<Option<PathBuf>>,
-        rect: PxRect,
-        mon: MonRect,
     },
-    /// "Area WxH px  [Start] [Cancel]": the window can be moved out of the area first (mandatory step, L5).
-    Ready(Ready),
     Starting {
         rx: mpsc::Receiver<Result<Recorder, String>>,
         cancel: Arc<AtomicBool>,
         close_after: bool,
-        back: Ready,
     },
     Rec(Recorder),
     Finishing {
@@ -852,25 +849,73 @@ pub enum RecState {
     Done(Result<String, String>),
 }
 
+/// The floating recorder bar: the area it belongs to, the sound choice (made while Armed, locked from Start on), and
+/// whether it is shown as the small pill.
+pub struct RecState {
+    step: Step,
+    geo: Geo,
+    audio: Audio,
+    collapsed: bool,
+    win: recbar::Win,
+}
+
 impl RecState {
-    /// Opens the save dialog.
-    pub fn new(rect: PxRect, mon: MonRect) -> Self {
-        RecState::Path {
-            rx: crate::export::spawn_video_dialog(),
-            rect,
-            mon,
+    /// The bar for `geo`, Armed, with sound off (consent is per recording, never remembered).
+    pub fn new(geo: Geo) -> Self {
+        Self::at(Step::Armed, geo)
+    }
+
+    fn at(step: Step, geo: Geo) -> Self {
+        RecState {
+            step,
+            geo,
+            audio: Audio::default(),
+            // A whole monitor has no room outside the video: the bar is a pill there from the start of the recording.
+            collapsed: false,
+            win: recbar::Win::default(),
         }
     }
 
     /// 0 saved, 3 failed, 1 anything else (cancelled before a recording ended).
     pub fn exit_code(&self) -> u8 {
-        match self {
-            RecState::Done(Ok(_)) => crate::EXIT_DONE,
-            RecState::Done(Err(m)) if m == CANCELLED => crate::EXIT_CANCELLED,
-            RecState::Done(Err(_)) => crate::EXIT_CAPTURE,
+        match &self.step {
+            Step::Done(Ok(_)) => crate::EXIT_DONE,
+            Step::Done(Err(m)) if m == CANCELLED => crate::EXIT_CANCELLED,
+            Step::Done(Err(_)) => crate::EXIT_CAPTURE,
             _ => crate::EXIT_CANCELLED,
         }
     }
+
+    /// The dashed border around the area: while the bar is Armed or recording, never once it is saving or done.
+    pub fn border(&self) -> Vec<PxRect> {
+        match self.step {
+            Step::Finishing { .. } | Step::Done(_) => Vec::new(),
+            _ => recbar::border_strips(&self.geo),
+        }
+    }
+}
+
+/// What Start launches: the area it was drawn for and the sound choice the bar showed when Start was pressed.
+fn job_for(geo: &Geo, audio: Audio, path: PathBuf, appended: bool, cancel: Arc<AtomicBool>) -> Job {
+    Job {
+        src: Source::for_session(),
+        rect: geo.rect,
+        mon: geo.mon,
+        path,
+        appended,
+        audio,
+        cancel,
+    }
+}
+
+/// The save dialog's title says what the file will hold, because the dialog opens after the sound choice.
+fn dialog_title(a: Audio) -> String {
+    let s = |on: bool| if on { "ON" } else { "OFF" };
+    format!(
+        "Save recording (microphone {}, system sound {})",
+        s(a.mic),
+        s(a.sys)
+    )
 }
 
 fn file_name(p: &Path) -> String {
@@ -888,96 +933,138 @@ fn finish(rec: &mut Recorder, status: ExitStatus, stopped: bool) -> Result<Strin
     )
 }
 
-/// Draws the window and moves the state along. True = close the window now. A close request (✕, Alt+F4) never ends
-/// a recording by itself: it stops it, waits for the finished file, then closes (S3).
+/// Longest line of text in the bar (a result or an error): it wraps here, so the window size does not depend on itself.
+const TEXT_W: f32 = 340.0;
+
+/// A status text in the bar: an optional spinner, then the words (wrapped at `TEXT_W`).
+fn say(ui: &mut egui::Ui, busy: bool, text: &str) {
+    if busy {
+        ui.spinner();
+    }
+    ui.allocate_ui(egui::vec2(TEXT_W, 0.0), |ui| {
+        ui.add(egui::Label::new(text).wrap());
+    });
+}
+
+/// Draws the bar and moves the state along. True = close the window now. A close request (Alt+F4) never ends a
+/// recording by itself: it stops it, waits for the finished file, then closes (S3).
 pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
     let ctx = ui.ctx().clone();
     let close_req = ui.input(|i| i.viewport().close_requested());
-    let recording = matches!(st, RecState::Rec(_) | RecState::Finishing { .. });
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let RecState {
+        step,
+        geo,
+        audio,
+        collapsed,
+        win,
+    } = st;
+    let recording = matches!(step, Step::Rec(_) | Step::Finishing { .. });
     if recording && ui.input(|i| i.viewport().minimized) == Some(true) {
-        ctx.send_viewport_cmd(VC::Minimized(false)); // the timer is the visible indicator on X11
+        ctx.send_viewport_cmd(VC::Minimized(false)); // the bar is the visible indicator
     }
     let mut close = false;
     let hold = |ctx: &egui::Context| ctx.send_viewport_cmd(VC::CancelClose);
-    let cur = std::mem::replace(st, RecState::Done(Err(String::new())));
-    *st = match cur {
-        RecState::Path { rx, rect, mon } => match rx.try_recv() {
+    let cur = std::mem::replace(step, Step::Done(Err(String::new())));
+    *step = match cur {
+        Step::Armed => {
+            let (mut start, mut cancel) = (false, false);
+            let hint = recbar::armed_hint(geo, win.in_video);
+            recbar::bar(ui, win, geo, |ui| {
+                start = ui::icon_text_button(
+                    ui,
+                    ui::RECORD,
+                    Some(recbar::RED),
+                    "Start",
+                    "Start recording",
+                )
+                .clicked();
+                let dim = ui::pal(ui.visuals()).text_dim;
+                ui.label(egui::RichText::new(hint).size(12.0).color(dim));
+                ui::separator(ui);
+                recbar::toggle(
+                    ui,
+                    &mut audio.mic,
+                    recbar::MIC,
+                    (
+                        "Microphone is on (click to turn off)",
+                        "Microphone is off (click to record it)",
+                    ),
+                );
+                recbar::toggle(
+                    ui,
+                    &mut audio.sys,
+                    recbar::SPEAKER,
+                    (
+                        "System sound is on (click to turn off)",
+                        "System sound is off (click to record it)",
+                    ),
+                );
+                ui::separator(ui);
+                cancel = ui::icon_button(ui, ui::DISMISS, "Cancel (Esc)").clicked();
+            });
+            if cancel || esc || close_req {
+                close = true; // exit 1
+                Step::Armed
+            } else if start {
+                *collapsed = geo.full;
+                Step::Path {
+                    rx: crate::export::spawn_video_dialog(&dialog_title(*audio)),
+                }
+            } else {
+                Step::Armed
+            }
+        }
+        Step::Path { rx } => match rx.try_recv() {
             Ok(Some(p)) => match video_path(p) {
-                Ok((path, appended)) => RecState::Ready((path, rect, mon, appended)),
-                Err(e) => RecState::Done(Err(e)),
+                Ok((path, appended)) => {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let rx = start_job(job_for(geo, *audio, path, appended, cancel.clone()));
+                    Step::Starting {
+                        rx,
+                        cancel,
+                        close_after: false,
+                    }
+                }
+                Err(e) => Step::Done(Err(e)),
             },
             Err(mpsc::TryRecvError::Empty) => {
                 if close_req {
                     hold(&ctx);
                 }
-                centered(ui, |ui| {
-                    ui.label("Choose where to save the video");
+                recbar::bar(ui, win, geo, |ui| {
+                    say(ui, true, "Choose where to save the video");
                     if close_req {
-                        ui.label("Finish or cancel the save dialog first");
+                        say(ui, false, "Finish or cancel the save dialog first");
                     }
                 });
                 ctx.request_repaint_after(Duration::from_millis(100));
-                RecState::Path { rx, rect, mon }
+                Step::Path { rx }
             }
-            _ => {
-                close = true; // dialog cancelled: exit 1
-                RecState::Path { rx, rect, mon }
-            }
+            _ => Step::Armed, // dialog cancelled: back to the bar, nothing was started
         },
-        RecState::Ready(r) => {
-            let (mut start, mut cancel) = (false, false);
-            centered(ui, |ui| {
-                ui.label(format!("Area {}x{} px", r.1.w, r.1.h));
-                ui.label("Move this window out of the area first");
-                ui.horizontal(|ui| {
-                    start = ui.button("Start").clicked();
-                    cancel = ui.button("Cancel").clicked();
-                });
-            });
-            if cancel {
-                close = true;
-                RecState::Ready(r)
-            } else if start {
-                let cancel = Arc::new(AtomicBool::new(false));
-                let rx = start_job(Job {
-                    src: Source::for_session(),
-                    rect: r.1,
-                    mon: r.2,
-                    path: r.0.clone(),
-                    appended: r.3,
-                    audio: Audio::default(), // the bar sets it (UI step)
-                    cancel: cancel.clone(),
-                });
-                RecState::Starting {
-                    rx,
-                    cancel,
-                    close_after: false,
-                    back: r,
-                }
-            } else {
-                close = close_req;
-                RecState::Ready(r)
-            }
-        }
-        RecState::Starting {
+        Step::Starting {
             rx,
             cancel,
             mut close_after,
-            back,
         } => {
-            if close_req {
-                hold(&ctx);
+            let mut x = false;
+            recbar::bar(ui, win, geo, |ui| {
+                say(ui, true, "Starting...");
+                x = ui::icon_button(ui, ui::DISMISS, "Cancel").clicked();
+            });
+            if close_req || x {
+                if close_req {
+                    hold(&ctx);
+                }
                 cancel.store(true, SeqCst);
                 close_after = true;
             }
-            centered(ui, |ui| {
-                ui.label("Starting...");
-            });
             ctx.request_repaint_after(Duration::from_millis(100));
             match rx.try_recv() {
                 Ok(Ok(mut rec)) if close_after => {
                     rec.stop(); // arrived after the close request: stopped at once (safe after the exec wait)
-                    RecState::Finishing {
+                    Step::Finishing {
                         rec,
                         since: Instant::now(),
                         close_after,
@@ -985,31 +1072,30 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                         cancelled: true,
                     }
                 }
-                Ok(Ok(rec)) => RecState::Rec(rec),
+                Ok(Ok(rec)) => Step::Rec(rec),
                 Ok(Err(_)) if close_after => {
                     close = true;
-                    RecState::Ready(back)
+                    Step::Armed
                 }
-                Ok(Err(e)) if e == CANCELLED => RecState::Ready(back),
-                Ok(Err(e)) => RecState::Done(Err(e)),
-                Err(mpsc::TryRecvError::Empty) => RecState::Starting {
+                Ok(Err(e)) if e == CANCELLED => Step::Armed,
+                Ok(Err(e)) => Step::Done(Err(e)),
+                Err(mpsc::TryRecvError::Empty) => Step::Starting {
                     rx,
                     cancel,
                     close_after,
-                    back,
                 },
-                Err(_) => RecState::Done(Err("The recorder stopped unexpectedly".into())),
+                Err(_) => Step::Done(Err("The recorder stopped unexpectedly".into())),
             }
         }
-        RecState::Rec(mut rec) => {
+        Step::Rec(mut rec) => {
             ctx.request_repaint_after(Duration::from_millis(250));
             if let Some(status) = rec.poll() {
                 // Ended by itself: the time limit, or the GNOME top-bar stop.
-                RecState::Done(finish(&mut rec, status, false))
+                Step::Done(finish(&mut rec, status, false))
             } else if close_req {
                 hold(&ctx);
                 rec.stop();
-                RecState::Finishing {
+                Step::Finishing {
                     rec,
                     since: Instant::now(),
                     close_after: true,
@@ -1018,22 +1104,66 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 }
             } else {
                 let can_stop = rec.bytes() > 0 || rec.elapsed() >= STOP_AFTER;
-                let mut stop = false;
-                centered(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(egui::Color32::from_rgb(220, 50, 47), "●");
-                        ui.label(fmt_elapsed(rec.elapsed()));
-                        stop = ui
-                            .add_enabled(can_stop, egui::Button::new("Stop"))
+                let (mut stop, mut toggle, mut grab) = (false, false, false);
+                let t = fmt_elapsed(rec.elapsed());
+                let blink = (rec.elapsed().as_millis() / 500) % 2 == 0;
+                let a = *audio;
+                let pill = *collapsed;
+                recbar::bar(ui, win, geo, |ui| {
+                    if pill {
+                        // ● 00:12 [icons] ■ : clicking the time shows the controls again
+                        let g = ui
+                            .horizontal(|ui| {
+                                recbar::dot(ui, blink);
+                                recbar::time(ui, &t);
+                                recbar::audio_icons(ui, a, true);
+                            })
+                            .response;
+                        let r = ui
+                            .interact(
+                                g.rect,
+                                ui.scope_id().with("snip-pill"),
+                                egui::Sense::click_and_drag(),
+                            )
+                            .on_hover_text("Show the controls (drag to move)")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        toggle = r.clicked();
+                        grab = r.drag_started();
+                        ui.add_enabled_ui(can_stop, |ui| {
+                            stop =
+                                ui::icon_button_filled(ui, ui::STOP, recbar::RED, "Stop recording")
+                                    .clicked();
+                        });
+                    } else {
+                        ui.add_enabled_ui(can_stop, |ui| {
+                            stop = ui::icon_text_button(
+                                ui,
+                                ui::STOP,
+                                Some(recbar::RED),
+                                "Stop",
+                                "Stop and save the recording",
+                            )
                             .clicked();
-                    });
+                        });
+                        recbar::dot(ui, blink);
+                        recbar::time(ui, &t);
+                        recbar::audio_icons(ui, a, false);
+                        ui::separator(ui);
+                        toggle = ui::icon_button(ui, ui::CHEVRON, "Make the bar small").clicked();
+                    }
                 });
+                if toggle {
+                    *collapsed = !*collapsed;
+                }
+                if grab {
+                    win.drag(&ctx);
+                }
                 if stop
                     || rec.elapsed() >= MAX_RECORDING
                     || (rec.bytes() == 0 && rec.elapsed() > NO_VIDEO_AFTER)
                 {
                     rec.stop();
-                    RecState::Finishing {
+                    Step::Finishing {
                         rec,
                         since: Instant::now(),
                         close_after: false,
@@ -1041,11 +1171,11 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                         cancelled: false,
                     }
                 } else {
-                    RecState::Rec(rec)
+                    Step::Rec(rec)
                 }
             }
         }
-        RecState::Finishing {
+        Step::Finishing {
             mut rec,
             since,
             mut close_after,
@@ -1056,13 +1186,12 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 hold(&ctx);
                 close_after = true;
             }
-            centered(ui, |ui| {
-                ui.label("Saving...");
-            });
+            recbar::bar(ui, win, geo, |ui| say(ui, true, "Saving..."));
             ctx.request_repaint_after(Duration::from_millis(100));
             if let Some(status) = rec.poll() {
                 close = close_after;
-                RecState::Done(if cancelled && rec.bytes() == 0 {
+                *collapsed = false; // the result needs room
+                Step::Done(if cancelled && rec.bytes() == 0 {
                     Err(CANCELLED.into())
                 } else {
                     finish(&mut rec, status, stopped)
@@ -1071,7 +1200,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 if since.elapsed() > FINISH_WAIT {
                     rec.kill(); // the file is fragmented but still plays
                 }
-                RecState::Finishing {
+                Step::Finishing {
                     rec,
                     since,
                     close_after,
@@ -1080,22 +1209,26 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 }
             }
         }
-        RecState::Done(r) => {
-            centered(ui, |ui| {
-                match &r {
-                    Ok(m) | Err(m) => ui.label(m.as_str()),
-                };
-                close = ui.button("Close").clicked();
+        Step::Done(r) => {
+            let mut x = false;
+            recbar::bar(ui, win, geo, |ui| {
+                if r.is_ok() {
+                    let col = ui::pal(ui.visuals()).accent;
+                    ui.label(
+                        egui::RichText::new(ui::CHECKMARK.ch)
+                            .font(ui::font(ui::CHECKMARK, 18.0))
+                            .color(col),
+                    );
+                }
+                let (Ok(m) | Err(m)) = &r;
+                say(ui, false, m);
+                x = ui::icon_button(ui, ui::DISMISS, "Close").clicked();
             });
-            close |= close_req;
-            RecState::Done(r)
+            close = x || close_req || esc;
+            Step::Done(r)
         }
     };
     close
-}
-
-fn centered(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
-    egui::CentralPanel::default().show(ui, |ui| ui.vertical_centered(f));
 }
 
 #[cfg(test)]
@@ -1554,10 +1687,99 @@ mod tests {
 
     #[test]
     fn exit_codes() {
-        let e = |r| RecState::Done(r).exit_code();
+        let g = Geo::new(r(0, 0, 10, 10), m(0, 0, 10, 10), None);
+        let e = |res| RecState::at(Step::Done(res), g).exit_code();
         assert_eq!(e(Ok("x".into())), crate::EXIT_DONE);
         assert_eq!(e(Err("x".into())), crate::EXIT_CAPTURE);
         assert_eq!(e(Err(CANCELLED.into())), crate::EXIT_CANCELLED);
+    }
+
+    // ---- bar ----
+
+    fn geo() -> Geo {
+        Geo::new(r(100, 100, 400, 300), m(0, 0, 1920, 1080), None)
+    }
+
+    #[test]
+    fn bar_starts_armed_with_sound_off_and_no_border_once_done() {
+        let st = RecState::new(geo());
+        assert_eq!(st.audio, Audio::default(), "consent is per recording");
+        assert!(matches!(st.step, Step::Armed) && !st.collapsed);
+        assert_eq!(st.border().len(), 4);
+        assert_eq!(st.exit_code(), crate::EXIT_CANCELLED);
+        let done = RecState::at(Step::Done(Ok("x".into())), geo());
+        assert!(
+            done.border().is_empty(),
+            "no border once the recording is over"
+        );
+        // A whole screen has no border at all.
+        let full = Geo::new(r(0, 0, 1920, 1080), m(0, 0, 1920, 1080), None);
+        assert!(RecState::new(full).border().is_empty());
+    }
+
+    #[test]
+    fn the_bar_s_sound_choice_reaches_the_pipeline() {
+        let go = |audio| {
+            let j = job_for(
+                &geo(),
+                audio,
+                PathBuf::from("/x.mp4"),
+                false,
+                Arc::default(),
+            );
+            assert_eq!((j.rect, j.mon, j.audio), (geo().rect, geo().mon, audio));
+            pipeline(Source::X11, j.rect, j.mon, j.audio)
+                .unwrap()
+                .join(" ")
+        };
+        let off = go(Audio::default());
+        assert!(!off.contains("pulsesrc"), "{off}");
+        let mic = go(Audio {
+            mic: true,
+            sys: false,
+        });
+        assert!(
+            mic.contains("device=@DEFAULT_SOURCE@") && !mic.contains("@DEFAULT_MONITOR@"),
+            "{mic}"
+        );
+        let sys = go(Audio {
+            mic: false,
+            sys: true,
+        });
+        assert!(
+            sys.contains("device=@DEFAULT_MONITOR@") && !sys.contains("@DEFAULT_SOURCE@"),
+            "{sys}"
+        );
+        let both = go(Audio {
+            mic: true,
+            sys: true,
+        });
+        assert!(
+            both.contains("audiomixer") && both.matches("pulsesrc").count() == 2,
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn save_dialog_title_states_the_sound_choice() {
+        assert_eq!(
+            dialog_title(Audio::default()),
+            "Save recording (microphone OFF, system sound OFF)"
+        );
+        assert_eq!(
+            dialog_title(Audio {
+                mic: true,
+                sys: false
+            }),
+            "Save recording (microphone ON, system sound OFF)"
+        );
+        assert_eq!(
+            dialog_title(Audio {
+                mic: false,
+                sys: true
+            }),
+            "Save recording (microphone OFF, system sound ON)"
+        );
     }
 
     // ---- token ----
