@@ -516,13 +516,23 @@ pub fn run() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// `default_mode` for one trigger, read again each time so a config edit applies without a restart. Parse errors were
-/// printed once at start, so this path is silent and falls back to Rect.
+/// `default_mode` for one trigger, read again each time so a config edit applies without a restart (capped, plain
+/// file only). Parse errors were printed once at start, so this path is silent and falls back to Rect.
 fn quiet_default_mode() -> Mode {
-    config::config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| config::parse(&t).ok())
-        .map_or(Mode::Rect, |c| c.default_mode)
+    trigger_mode(config::load_quiet(), crate::platform::wayland())
+}
+
+/// Window needs `window_ok`; a Settings change (history off) or a hand edit can leave `default_mode = "window"`
+/// behind, and the hotkey must still open something (the capture refuses Window itself).
+fn trigger_mode(cfg: Option<config::Config>, wayland: bool) -> Mode {
+    match cfg {
+        Some(c)
+            if c.default_mode != Mode::Window || crate::window_ok(c.clipboard_history, wayland) =>
+        {
+            c.default_mode
+        }
+        _ => Mode::Rect,
+    }
 }
 
 /// The trigger loop. `live` is the count of running children (`spawn` increments it, a reaper decrements it).
@@ -572,6 +582,30 @@ fn run_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_falls_back_to_rect_when_not_allowed() {
+        let cfg = |mode, history| config::Config {
+            default_mode: mode,
+            clipboard_history: history,
+            ..config::Config::default()
+        };
+        // Wayland with history off: Window is refused at capture, so the trigger opens Rect.
+        assert_eq!(
+            trigger_mode(Some(cfg(Mode::Window, false)), true),
+            Mode::Rect
+        );
+        assert_eq!(
+            trigger_mode(Some(cfg(Mode::Window, true)), true),
+            Mode::Window
+        );
+        assert_eq!(
+            trigger_mode(Some(cfg(Mode::Window, false)), false),
+            Mode::Window
+        );
+        assert_eq!(trigger_mode(Some(cfg(Mode::Full, false)), true), Mode::Full);
+        assert_eq!(trigger_mode(None, true), Mode::Rect);
+    }
     use std::os::unix::fs::symlink;
 
     /// A fresh temp folder, removed again on drop.

@@ -64,6 +64,13 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 /// Atomic, symlink-safe write: O_EXCL temp in the same dir, sync, rename. Mode: an existing regular file keeps its
 /// permission bits (no setuid/sticky); otherwise 0644 minus the umask.
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    save_atomic_mode(path, bytes, 0o644)
+}
+
+/// `save_atomic` with the mode of a new file (Unix; Windows ignores it). An existing file still keeps its own bits.
+pub fn save_atomic_mode(path: &Path, bytes: &[u8], new_mode: u32) -> Result<(), String> {
+    #[cfg(not(unix))]
+    let _ = new_mode;
     let name = path
         .file_name()
         .ok_or_else(|| format!("{} has no file name", path.display()))?;
@@ -84,14 +91,14 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         opts.write(true).create_new(true);
         // Never wider than the final file; the kernel applies the umask.
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, keep.unwrap_or(0o644));
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, keep.unwrap_or(new_mode));
         let mut f = opts.open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         #[cfg(unix)]
         if let Some(m) = keep {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?; // undo the umask
+            f.set_permissions(fs::Permissions::from_mode(m))?; // undo the umask (fchmod: on the handle, not the path)
         }
         fs::rename(&tmp, path)
     };
@@ -239,6 +246,22 @@ mod tests {
             fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_mode_applies_to_new_files_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = TmpDir::new("mode");
+        let p = d.0.join("c.toml");
+        save_atomic_mode(&p, b"one", 0o600).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&p) & !0o600, 0);
+        // an existing file keeps its own bits (set on the open handle, so the umask cannot narrow them)
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o664)).unwrap();
+        save_atomic_mode(&p, b"two", 0o600).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"two");
+        assert_eq!(mode(&p), 0o664);
     }
 
     #[cfg(unix)]
