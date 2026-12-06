@@ -461,6 +461,15 @@ fn env_token_path(mon_index: usize) -> Option<PathBuf> {
     )
 }
 
+fn capture_msg(e: crate::platform::CaptureError) -> String {
+    use crate::platform::CaptureError;
+    match e {
+        CaptureError::Cancelled => CANCELLED.to_string(),
+        CaptureError::Denied => crate::platform::DENIED_CAST.to_string(),
+        CaptureError::Failed(m) => m,
+    }
+}
+
 fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
     if let Some(p) = old_token_path(state, home) {
         let _ = fs::remove_file(p); // a symlink is removed itself, never its target
@@ -693,10 +702,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     let (mut src, mut cast) = (job.src, None);
     if matches!(job.src, Source::Wayland { .. }) {
         remove_old_token(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"));
-        let all = crate::platform::x11_monitors().map_err(|e| match e {
-            crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
-            crate::platform::CaptureError::Failed(m) => m,
-        })?;
+        let all = crate::platform::x11_monitors().map_err(capture_msg)?;
         // Without a matching monitor there is no file to name: no token is read or stored.
         let tp = all
             .iter()
@@ -709,12 +715,8 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
             }
         };
         let (c, store) = loop {
-            let c = crate::platform::screencast(token.as_deref(), job.audio.any()).map_err(
-                |e| match e {
-                    crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
-                    crate::platform::CaptureError::Failed(m) => m,
-                },
-            )?;
+            let c = crate::platform::screencast(token.as_deref(), job.audio.any())
+                .map_err(capture_msg)?;
             match next_step(
                 position_matches(c.pos, c.size, job.mon, &all),
                 token.is_some(),

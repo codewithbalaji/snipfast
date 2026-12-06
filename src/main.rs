@@ -347,6 +347,10 @@ fn run_capture(args: Args) -> ExitCode {
             }
             return ExitCode::from(EXIT_CANCELLED);
         }
+        Err(platform::CaptureError::Denied) => {
+            report(platform::DENIED);
+            return ExitCode::from(EXIT_CAPTURE);
+        }
         Err(platform::CaptureError::Failed(msg)) => {
             report(&msg);
             return ExitCode::from(EXIT_CAPTURE);

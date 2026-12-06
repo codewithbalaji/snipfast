@@ -17,9 +17,19 @@ pub use x11::monitors as x11_monitors;
 pub enum CaptureError {
     #[cfg_attr(windows, allow(dead_code))] // only the Linux portal can report a cancel
     Cancelled,
+    /// The silent screenshot request was refused by the permission store (not a cancel, not a picker failure).
+    #[cfg_attr(windows, allow(dead_code))]
+    Denied,
     /// User-facing message.
     Failed(String),
 }
+
+/// Plain text for a refused screenshot when no card is shown.
+pub const DENIED: &str = "Screenshot permission denied by the desktop portal. Allow it with More > Screenshot permission, or see docs/daemon.md.";
+
+/// Shown when the recording portal refuses (the screenshot refusal has its own text and card).
+#[cfg(target_os = "linux")]
+pub const DENIED_CAST: &str = "Screen recording permission denied by the desktop portal (see README: allow screenshots for SnipFast).";
 
 /// Same rule as winit (WAYLAND_DISPLAY set -> Wayland), so capture and window use the same server.
 pub fn wayland() -> bool {

@@ -24,6 +24,8 @@ use crate::APP_ID;
 const NO_PORTAL: &str = "xdg-desktop-portal with a Screenshot backend is required \
 (GNOME: xdg-desktop-portal-gnome, KDE: xdg-desktop-portal-kde).";
 
+const FAILED_INTERACTIVE: &str = "Screenshot failed (the desktop portal returned an error).";
+
 /// `interactive`: GNOME's own screenshot UI picks the area or window; the Shot is then just that image.
 pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     let started = SystemTime::now();
@@ -34,7 +36,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
             .send(),
     )
     .and_then(|r| r.response())
-    .map_err(map_error)?;
+    .map_err(|e| map_error(e, interactive))?;
     let path = file_uri_to_path(resp.uri().as_str()).ok_or_else(|| {
         CaptureError::Failed("The desktop portal returned a non-file screenshot location.".into())
     })?;
@@ -262,10 +264,11 @@ async fn cast_on(
 
 /// `map_error` with the screenshot wording turned into recording wording; a dismissed picker stays `Cancelled`.
 fn map_cast(e: Error) -> CaptureError {
-    match map_error(e) {
+    match map_error(e, false) {
         CaptureError::Failed(m) => {
             CaptureError::Failed(m.replacen("Screenshot", "Screen recording", 1))
         }
+        CaptureError::Denied => CaptureError::Failed(super::DENIED_CAST.into()),
         c => c,
     }
 }
@@ -393,15 +396,20 @@ fn read_capped(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn map_error(e: Error) -> CaptureError {
+/// `interactive`: GNOME's own picker ran, so a refusal there is a failure, not a missing permission.
+fn map_error(e: Error, interactive: bool) -> CaptureError {
     use zbus::fdo::Error as Fdo;
     let no_portal = || CaptureError::Failed(NO_PORTAL.into());
     match e {
         Error::Response(ResponseError::Cancelled) | Error::Portal(PortalError::Cancelled(_)) => {
             CaptureError::Cancelled
         }
+        // Only the silent (non-interactive) request is checked against the permission store.
+        Error::Response(_) | Error::Portal(PortalError::NotAllowed(_)) if !interactive => {
+            CaptureError::Denied
+        }
         Error::Response(_) | Error::Portal(PortalError::NotAllowed(_)) => {
-            CaptureError::Failed("Screenshot permission denied by the desktop portal (see README: allow screenshots for SnipFast).".into())
+            CaptureError::Failed(FAILED_INTERACTIVE.into())
         }
         Error::PortalNotFound(_) => no_portal(),
         Error::Zbus(zbus::Error::FDO(f))
@@ -501,25 +509,44 @@ mod tests {
     #[test]
     fn map_error_cancel_denied_and_no_portal() {
         assert!(matches!(
-            map_error(Error::Response(ResponseError::Cancelled)),
+            map_error(Error::Response(ResponseError::Cancelled), false),
             CaptureError::Cancelled
         ));
         assert!(matches!(
-            map_error(Error::Portal(PortalError::Cancelled("x".into()))),
+            map_error(Error::Portal(PortalError::Cancelled("x".into())), true),
             CaptureError::Cancelled
         ));
-        match map_error(Error::Response(ResponseError::Other)) {
-            CaptureError::Failed(m) => assert!(m.contains("permission denied")),
-            _ => panic!("Other must be a failure"),
+        assert!(matches!(
+            map_error(Error::Response(ResponseError::Other), false),
+            CaptureError::Denied
+        ));
+        assert!(matches!(
+            map_error(Error::Portal(PortalError::NotAllowed("x".into())), false),
+            CaptureError::Denied
+        ));
+        // The GNOME picker failing is not a missing permission: no Allow card for it.
+        for e in [
+            Error::Response(ResponseError::Other),
+            Error::Portal(PortalError::NotAllowed("x".into())),
+        ] {
+            match map_error(e, true) {
+                CaptureError::Failed(m) => assert_eq!(m, FAILED_INTERACTIVE),
+                _ => panic!("an interactive refusal must be a plain failure"),
+            }
+        }
+        match map_cast(Error::Response(ResponseError::Other)) {
+            CaptureError::Failed(m) => assert!(m.starts_with("Screen recording permission denied")),
+            _ => panic!("a refused cast must be a recording failure"),
         }
         let io = std::io::Error::from(std::io::ErrorKind::NotFound);
-        match map_error(Error::Zbus(zbus::Error::InputOutput(std::sync::Arc::new(
-            io,
-        )))) {
+        match map_error(
+            Error::Zbus(zbus::Error::InputOutput(std::sync::Arc::new(io))),
+            false,
+        ) {
             CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
             _ => panic!("a dead bus must be a failure"),
         }
-        match map_error(Error::Zbus(zbus::Error::Address("bad".into()))) {
+        match map_error(Error::Zbus(zbus::Error::Address("bad".into())), false) {
             CaptureError::Failed(m) => assert_eq!(m, NO_PORTAL),
             _ => panic!("a bad bus address must be a failure"),
         }
