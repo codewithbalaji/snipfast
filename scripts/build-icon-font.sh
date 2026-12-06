@@ -59,7 +59,8 @@ m61-mic-off|R:mic_off_20
 m61-speaker|R:speaker_2_20,R:speaker_2_24,R:speaker_20
 m61-speaker-off|R:speaker_off_20,R:speaker_mute_20
 m61-chevron-down|R:chevron_down_12
-m61-dismiss|R:dismiss_20'
+m61-dismiss|R:dismiss_20
+settings|R:settings_20'
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
