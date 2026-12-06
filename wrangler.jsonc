@@ -1,0 +1,12 @@
+// Static website for https://snipfast.bkads.in/ as an assets-only Cloudflare Worker.
+// Build first (scripts/build-site.sh fills in the release version), then: npx wrangler@4 deploy
+{
+  "name": "snipfast-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./_site",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "snipfast.bkads.in", "custom_domain": true }],
+  "workers_dev": false
+}
