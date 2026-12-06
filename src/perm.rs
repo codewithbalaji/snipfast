@@ -118,7 +118,7 @@ pub fn armed(shown: Instant, now: Instant) -> bool {
 /// Refuses before any connection under Flatpak (the sandbox must not write the host's store).
 fn gate(flatpak: bool) -> Result<(), String> {
     if flatpak {
-        Err("Not available inside Flatpak. Use the command shown in the card.".into())
+        Err("Not available inside Flatpak.".into())
     } else {
         Ok(())
     }
@@ -132,7 +132,7 @@ fn allow() -> Result<(), String> {
     pollster::block_on(async {
         let conn = zbus::Connection::session()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| STORE_ERR.to_string())?;
         conn.call_method(
             Some(STORE),
             STORE_PATH,
@@ -152,7 +152,7 @@ fn remove() -> Result<(), String> {
     pollster::block_on(async {
         let conn = zbus::Connection::session()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| STORE_ERR.to_string())?;
         conn.call_method(
             Some(STORE),
             STORE_PATH,
