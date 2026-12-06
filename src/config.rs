@@ -1,6 +1,6 @@
-//! Optional TOML config. The file is only ever read, never written.
+//! Optional TOML config. The file is only ever read (the one-time copy from the old "snip" folder aside), never written.
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(serde::Deserialize, Debug, PartialEq)]
 #[serde(default)]
@@ -35,8 +35,8 @@ impl Default for Config {
     }
 }
 
-/// Linux: `$XDG_CONFIG_HOME/snip/config.toml`, else `$HOME/.config/snip/config.toml`.
-/// Windows: `%APPDATA%\snip\config.toml`.
+/// Linux: `$XDG_CONFIG_HOME/snipfast/config.toml`, else `$HOME/.config/snipfast/config.toml`.
+/// Windows: `%APPDATA%\snipfast\config.toml`.
 pub fn config_path() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = abs(std::env::var_os("APPDATA"));
@@ -45,7 +45,7 @@ pub fn config_path() -> Option<PathBuf> {
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
     );
-    base.map(|d| d.join("snip").join("config.toml"))
+    base.map(|d| d.join("snipfast").join("config.toml"))
 }
 
 /// Empty or relative values are ignored (the XDG spec says to ignore a relative XDG_CONFIG_HOME).
@@ -73,20 +73,33 @@ fn invalid() -> Config {
     }
 }
 
+/// One-time, best effort: the app was called "snip" before; copy its config if the new folder does not exist yet.
+/// State, lock and token files are not migrated (they start fresh).
+fn migrate_old_config(path: &Path) {
+    let (Some(dir), Some(base)) = (path.parent(), path.parent().and_then(Path::parent)) else {
+        return;
+    };
+    let old = base.join("snip").join("config.toml");
+    if old.is_file() && !dir.exists() && std::fs::create_dir_all(dir).is_ok() {
+        let _ = std::fs::copy(&old, path);
+    }
+}
+
 pub fn load() -> Config {
     let Some(path) = config_path() else {
         return Config::default();
     };
+    migrate_old_config(&path);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
         Err(e) => {
-            eprintln!("snip: ignoring config: {e}");
+            eprintln!("snipfast: ignoring config: {e}");
             return invalid();
         }
     };
     parse(&text).unwrap_or_else(|e| {
-        eprintln!("snip: ignoring config: {e}");
+        eprintln!("snipfast: ignoring config: {e}");
         invalid()
     })
 }
@@ -94,6 +107,24 @@ pub fn load() -> Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_config_is_copied_once() {
+        let base = std::env::temp_dir().join(format!("snipfast-cfg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("snip")).unwrap();
+        std::fs::write(base.join("snip").join("config.toml"), "auto_copy = false\n").unwrap();
+        let new = base.join("snipfast").join("config.toml");
+        migrate_old_config(&new);
+        assert_eq!(
+            std::fs::read_to_string(&new).unwrap(),
+            "auto_copy = false\n"
+        );
+        std::fs::write(&new, "auto_copy = true\n").unwrap();
+        migrate_old_config(&new); // the folder exists now: never overwrites
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "auto_copy = true\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn config_defaults() {

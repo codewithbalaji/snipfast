@@ -3,7 +3,7 @@
 # image. Usage: scripts/ui-shots.sh [gallery1 gallery2 gallery3 home editor overlay]...   (default: all)
 # Needs Xephyr, openbox, dbus-run-session, ffmpeg. Builds debug binaries only. Output: .ai-work/snipping-tool/ui/
 # Isolation: its own DISPLAY (:88), HOME, XDG dirs and D-Bus session; Wayland variables are removed; it kills only the
-# processes it started, and fails if a `snip --daemon` appeared meanwhile.
+# processes it started, and fails if a `snipfast --daemon` appeared meanwhile.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,14 +14,14 @@ SCALE=1.25
 THEME_ARG="${UI_THEME:-dark}" # dark | light, for the gallery only; the app follows the system theme
 [ $# -gt 0 ] || set -- gallery1 gallery2 gallery3 home editor overlay
 
-CARGO_TARGET_DIR="$TARGET" cargo build --manifest-path "$ROOT/Cargo.toml" --example ui_gallery --bin snip
+CARGO_TARGET_DIR="$TARGET" cargo build --manifest-path "$ROOT/Cargo.toml" --example ui_gallery --bin snipfast
 mkdir -p "$OUT"
 TMP="$(mktemp -d)"
-mkdir -p "$TMP/home/.config/snip" "$TMP/run" "$TMP/state" "$TMP/data"
+mkdir -p "$TMP/home/.config/snipfast" "$TMP/run" "$TMP/state" "$TMP/data"
 chmod 700 "$TMP/run"
-printf 'auto_copy = false\nhotkey = ""\n' >"$TMP/home/.config/snip/config.toml"
+printf 'auto_copy = false\nhotkey = ""\n' >"$TMP/home/.config/snipfast/config.toml"
 
-daemons_before="$(pgrep -f 'snip --daemon' || true)"
+daemons_before="$(pgrep -f "snipfast --daemon" || true)"
 PIDS=()
 cleanup() {
   for p in "${PIDS[@]}"; do kill -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null || true; done
@@ -100,19 +100,19 @@ for t in "$@"; do
   case "$t" in
     gallery[123]) run 4 "$TARGET/debug/examples/ui_gallery" "${t#gallery}" "$THEME_ARG"
       case "$t" in gallery1) side "$t" "$ROOT/images/screen-1.jpg" ;; gallery2) side "$t" "$ROOT/images/screen-3.jpg" ;; *) side "$t" - ;; esac ;;
-    home) run 5 "$TARGET/debug/snip"; side home "$ROOT/images/screen-1.jpg" ;;
-    editor) run 6 "$TARGET/debug/snip" --capture --mode full; side editor "$ROOT/images/screen-3.jpg" ;;
-    overlay) run 5 "$TARGET/debug/snip" --capture; side overlay "$ROOT/images/screen-2.jpg" ;;
+    home) run 5 "$TARGET/debug/snipfast"; side home "$ROOT/images/screen-1.jpg" ;;
+    editor) run 6 "$TARGET/debug/snipfast" --capture --mode full; side editor "$ROOT/images/screen-3.jpg" ;;
+    overlay) run 5 "$TARGET/debug/snipfast" --capture; side overlay "$ROOT/images/screen-2.jpg" ;;
     *) echo "unknown target: $t" >&2; exit 2 ;;
   esac
   echo "done: $t"
 done
 
-left="$(comm -13 <(sort <<<"$daemons_before") <(pgrep -f 'snip --daemon' | sort) || true)"
+left="$(comm -13 <(sort <<<"$daemons_before") <(pgrep -f "snipfast --daemon" | sort) || true)"
 if [ -n "$left" ]; then
   kill $left || true
   case " $* " in
     *" home "*) echo "note: the main window started its own daemon (pids: $left); killed it" >&2 ;;
-    *) echo "a snip --daemon was left running (pids: $left); killed it" >&2; exit 1 ;;
+    *) echo "a snipfast --daemon was left running (pids: $left); killed it" >&2; exit 1 ;;
   esac
 fi

@@ -309,7 +309,7 @@ impl EditorState {
             let ci = tex_image(img, None, limit); // display only, the image is not resized
             match &mut self.tex {
                 Some(t) => t.set(ci, Default::default()),
-                None => self.tex = Some(ctx.load_texture("snip", ci, Default::default())),
+                None => self.tex = Some(ctx.load_texture("snipfast", ci, Default::default())),
             }
         }
     }
@@ -522,7 +522,7 @@ fn canvas_input(
             q[1].clamp(area.y as f32, (area.y + area.h) as f32),
         ]
     };
-    // A drag-only widget starts dragging on press (no 6 pt threshold), so a plain click draws a dot, like Windows.
+    // A drag-only widget starts dragging on press (no 6 pt threshold), so a plain click draws a dot.
     // The stroke starts where the press was.
     let origin = || {
         ui.input(|i| i.pointer.press_origin())
@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("snip-editor-{}-{tag}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("snipfast-editor-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::daemon::APP_ID;
+use crate::APP_ID;
 
 const NO_PORTAL: &str = "xdg-desktop-portal with a Screenshot backend is required \
 (GNOME: xdg-desktop-portal-gnome, KDE: xdg-desktop-portal-kde).";
@@ -42,7 +42,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
     if !should_delete(&meta, started) {
         // Symlink, FIFO, device or stale file: never read it, never delete it.
-        eprintln!("snip: portal returned an unexpected file; not reading or deleting it");
+        eprintln!("snipfast: portal returned an unexpected file; not reading or deleting it");
         return Err(CaptureError::Failed(
             "The desktop portal returned an unexpected file.".into(),
         ));
@@ -50,7 +50,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     let bytes = read_capped(&path);
     // Delete before decoding, whatever the read result was: the file holds the user's screen.
     if let Err(e) = std::fs::remove_file(&path) {
-        eprintln!("snip: could not delete the portal temp file: {e}");
+        eprintln!("snipfast: could not delete the portal temp file: {e}");
     }
     let bytes = bytes
         .map_err(|e| CaptureError::Failed(format!("Cannot read the portal screenshot: {e}")))?;
@@ -69,7 +69,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     }
     if monitors.is_empty() {
         if !interactive {
-            eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
+            eprintln!("snipfast: monitor layout unavailable; treating the desktop as one monitor");
         }
         monitors.push(MonRect { x: 0, y: 0, w, h });
     }
@@ -401,7 +401,7 @@ fn map_error(e: Error) -> CaptureError {
             CaptureError::Cancelled
         }
         Error::Response(_) | Error::Portal(PortalError::NotAllowed(_)) => {
-            CaptureError::Failed("Screenshot permission denied by the desktop portal (see README: allow screenshots for Snip).".into())
+            CaptureError::Failed("Screenshot permission denied by the desktop portal (see README: allow screenshots for SnipFast).".into())
         }
         Error::PortalNotFound(_) => no_portal(),
         Error::Zbus(zbus::Error::FDO(f))
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn read_capped_reads_files_and_refuses_directories() {
-        let f = std::env::temp_dir().join(format!("snip-test-{}-cap", std::process::id()));
+        let f = std::env::temp_dir().join(format!("snipfast-test-{}-cap", std::process::id()));
         std::fs::write(&f, b"abc").unwrap();
         assert_eq!(read_capped(&f).unwrap(), b"abc");
         std::fs::remove_file(&f).unwrap();
@@ -579,9 +579,9 @@ mod tests {
         let started = SystemTime::now();
         let dir = std::env::temp_dir();
         let pid = std::process::id();
-        let fresh = dir.join(format!("snip-test-{pid}-fresh"));
-        let old = dir.join(format!("snip-test-{pid}-old"));
-        let link = dir.join(format!("snip-test-{pid}-link"));
+        let fresh = dir.join(format!("snipfast-test-{pid}-fresh"));
+        let old = dir.join(format!("snipfast-test-{pid}-old"));
+        let link = dir.join(format!("snipfast-test-{pid}-link"));
         std::fs::write(&fresh, b"x").unwrap();
         std::fs::write(&old, b"x").unwrap();
         std::fs::File::options()

@@ -98,7 +98,8 @@ impl OverlayState {
 /// The root viewport is `viewport(0)`; the others are immediate viewports with this same builder every pass.
 pub fn viewport(i: usize) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
-        .with_title("Snip")
+        .with_title("SnipFast")
+        .with_app_id(crate::APP_ID)
         .with_decorations(false)
         .with_monitor(i)
         .with_window_level(egui::WindowLevel::AlwaysOnTop)
@@ -273,7 +274,7 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     if bad_long && !st.warned {
         st.warned = true;
         eprintln!(
-            "snip: a monitor did not match the captured layout or reports no size; it is shown dimmed only"
+            "snipfast: a monitor did not match the captured layout or reports no size; it is shown dimmed only"
         );
     }
     if !frozen_shown(i, matches) {
@@ -398,7 +399,7 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
                         Mode::Full => ui::FULL,
                         Mode::Rect | Mode::Video => ui::RECT,
                     };
-                    ui::dropdown_button(ui, "shape", icon, "Snipping mode", |ui| {
+                    ui::dropdown_button(ui, "shape", icon, "Capture mode", |ui| {
                         // Recording: drag an area, or Screen for this (the first) monitor.
                         let (rect_label, full_label) = if video {
                             ("Area", "Screen")

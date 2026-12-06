@@ -16,6 +16,9 @@ mod record;
 mod shot;
 mod ui;
 
+/// Must match the .desktop file name (assets/): the portal looks the app up by it and GNOME links windows to the icon by it.
+pub const APP_ID: &str = "io.github.codewithbalaji.SnipFast";
+
 use eframe::egui;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -27,7 +30,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snip [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snip --daemon                                                       tray and global hotkey (Linux)\n       snip --help | --version";
+const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey (Linux)\n       snipfast --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,10 +185,10 @@ pub fn child_env(token: Option<&str>) -> [(&'static str, Option<String>); 2] {
     ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].map(|k| (k, token.map(String::from)))
 }
 
-/// Start `snip <args>` as a detached child of this process.
+/// Start `snipfast <args>` as a detached child of this process.
 fn spawn_self(s: app::Spawn) -> Result<(), String> {
     let exe =
-        std::env::current_exe().map_err(|e| format!("Could not find the snip binary: {e}"))?;
+        std::env::current_exe().map_err(|e| format!("Could not find the snipfast binary: {e}"))?;
     spawn_exe(&exe, s, None)
 }
 
@@ -200,7 +203,7 @@ pub fn spawn_exe(
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering::SeqCst;
     if !exe.is_file() {
-        return Err(format!("The snip binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
+        return Err(format!("The snipfast binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
     }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(&s.args);
@@ -247,7 +250,7 @@ fn start_daemon() {
         .map_err(|e| e.to_string())
         .and_then(|exe| spawn_exe(&exe, s, Some(&live)));
     if started.is_err() {
-        eprintln!("snip: could not start the tray daemon");
+        eprintln!("snipfast: could not start the tray daemon");
     }
 }
 
@@ -255,14 +258,14 @@ fn start_daemon() {
 fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     let Some(s) = spawn else { return false };
     let Err(e) = spawn_self(s) else { return false };
-    eprintln!("snip: {e}");
+    eprintln!("snipfast: {e}");
     show_error(&format!("{what}. {e}"));
     true
 }
 
 /// stderr, plus an error window when stderr is not a terminal (started from a shortcut: nobody reads stderr).
 fn report(msg: &str) {
-    eprintln!("snip: {msg}");
+    eprintln!("snipfast: {msg}");
     if !std::io::stderr().is_terminal() {
         show_error(msg);
     }
@@ -272,11 +275,12 @@ fn report(msg: &str) {
 fn show_error(msg: &str) {
     let msg = msg.to_owned();
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Snip")
+        .with_title("SnipFast")
+        .with_app_id(APP_ID)
         .with_inner_size([440.0, 140.0])
         .with_resizable(false);
     let res = eframe::run_ui_native(
-        "snip",
+        "snipfast",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
@@ -292,7 +296,7 @@ fn show_error(msg: &str) {
         },
     );
     if let Err(e) = res {
-        eprintln!("snip: could not show the error window: {e}");
+        eprintln!("snipfast: could not show the error window: {e}");
     }
 }
 
@@ -323,7 +327,7 @@ fn run_capture(args: Args) -> ExitCode {
                     args: child_args(false, args.mode, args.delay),
                     token: None,
                 }) {
-                    eprintln!("snip: {e}");
+                    eprintln!("snipfast: {e}");
                 }
             }
             return ExitCode::from(EXIT_CANCELLED);
@@ -360,7 +364,8 @@ fn run_capture(args: Args) -> ExitCode {
             return ExitCode::from(EXIT_CAPTURE);
         };
         let vp = egui::ViewportBuilder::default()
-            .with_title("Snip")
+            .with_title("SnipFast")
+            .with_app_id(APP_ID)
             .with_inner_size([900.0, 600.0]);
         (app::App::editor(img, args, &cfg, &mut out, &mut clip), vp)
     } else {
@@ -375,7 +380,7 @@ fn run_capture(args: Args) -> ExitCode {
         ..Default::default()
     };
     let res = eframe::run_native(
-        "snip",
+        "snipfast",
         opts,
         Box::new(|cc| {
             ui::install(&cc.egui_ctx);
@@ -383,7 +388,7 @@ fn run_capture(args: Args) -> ExitCode {
         }),
     );
     if let Err(e) = &res {
-        eprintln!("snip: could not start the window: {e}"); // before the linger, which can block for a long time
+        eprintln!("snipfast: could not start the window: {e}"); // before the linger, which can block for a long time
     }
     if res.is_ok() {
         // Exit 1 here means Esc in the overlay, so the spawn is the main window; the editor reached means `+ New`.
@@ -401,7 +406,7 @@ fn run_capture(args: Args) -> ExitCode {
     ExitCode::from(out.exit)
 }
 
-/// The main window (screen-1): New starts `snip --capture ... --return` and this process ends.
+/// The main window (screen-1): New starts `snipfast --capture ... --return` and this process ends.
 fn run_home(args: Args) -> ExitCode {
     if args.mode == Mode::Video && !cfg!(target_os = "linux") {
         report(NO_VIDEO);
@@ -421,10 +426,11 @@ fn run_home(args: Args) -> ExitCode {
     };
     let app = app::App::home(args, &cfg, &mut out, &mut clip);
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Snip")
+        .with_title("SnipFast")
+        .with_app_id(APP_ID)
         .with_inner_size([836.0, 570.0]);
     let res = eframe::run_native(
-        "snip",
+        "snipfast",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
@@ -435,7 +441,7 @@ fn run_home(args: Args) -> ExitCode {
         }),
     );
     if let Err(e) = &res {
-        eprintln!("snip: could not start the window: {e}");
+        eprintln!("snipfast: could not start the window: {e}");
         return ExitCode::from(EXIT_UI);
     }
     if run_spawn(out.spawn.take(), "Could not start the snip") {
@@ -447,7 +453,7 @@ fn run_home(args: Args) -> ExitCode {
 fn main() -> ExitCode {
     match parse_args(std::env::args().skip(1)) {
         Err(e) => {
-            eprintln!("snip: {e}\n{USAGE}");
+            eprintln!("snipfast: {e}\n{USAGE}");
             ExitCode::from(EXIT_USAGE)
         }
         Ok(Cmd::Help) => {
@@ -455,7 +461,7 @@ fn main() -> ExitCode {
             ExitCode::from(EXIT_DONE)
         }
         Ok(Cmd::Version) => {
-            println!("snip {}", env!("CARGO_PKG_VERSION"));
+            println!("snipfast {}", env!("CARGO_PKG_VERSION"));
             ExitCode::from(EXIT_DONE)
         }
         Ok(Cmd::Home(args)) => run_home(args),
@@ -464,7 +470,7 @@ fn main() -> ExitCode {
         Ok(Cmd::Daemon) => daemon::run(),
         #[cfg(not(target_os = "linux"))]
         Ok(Cmd::Daemon) => {
-            eprintln!("snip: the daemon is not available on Windows yet");
+            eprintln!("snipfast: the daemon is not available on Windows yet");
             ExitCode::from(EXIT_USAGE)
         }
     }
@@ -649,7 +655,14 @@ mod args_tests {
             args: vec![],
             token: None,
         };
-        assert!(spawn_exe(std::path::Path::new("/nonexistent/snip"), gone, Some(&live)).is_err());
+        assert!(
+            spawn_exe(
+                std::path::Path::new("/nonexistent/snipfast"),
+                gone,
+                Some(&live)
+            )
+            .is_err()
+        );
         assert_eq!(live.load(SeqCst), 0);
     }
 

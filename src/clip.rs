@@ -136,7 +136,7 @@ impl Clip {
             for h in self.serving.drain(..) {
                 let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
                 if let Some(Err(e)) = join_within(h, left) {
-                    eprintln!("snip: clipboard: {e}");
+                    eprintln!("snipfast: clipboard: {e}");
                 }
             }
         }

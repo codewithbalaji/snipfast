@@ -147,7 +147,8 @@ mod tests {
     struct TmpDir(PathBuf);
     impl TmpDir {
         fn new(tag: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("snip-export-{}-{tag}", std::process::id()));
+            let d =
+                std::env::temp_dir().join(format!("snipfast-export-{}-{tag}", std::process::id()));
             fs::create_dir_all(&d).unwrap();
             TmpDir(d)
         }

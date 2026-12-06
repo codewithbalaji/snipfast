@@ -1,7 +1,7 @@
 //! Screen and region recording (M6, Linux). The system `gst-launch-1.0` runs as a hardened child (same pattern as the
-//! M5 tesseract call): snip does the ScreenCast portal itself, hands the child the PipeWire remote on stdin and the
+//! M5 tesseract call): SnipFast does the ScreenCast portal itself, hands the child the PipeWire remote on stdin and the
 //! MP4 file on stdout, and never links GStreamer. A recorder thread spawns the child under `setpriv --pdeathsig INT`
-//! and parks, so any end of snip (even SIGKILL) makes the kernel SIGINT the child, which then finishes the file.
+//! and parks, so any end of SnipFast (even SIGKILL) makes the kernel SIGINT the child, which then finishes the file.
 //! The output path, restore token and node id are never logged (S15) and the path never reaches GStreamer (S13).
 use crate::child;
 use crate::daemon::{private_dir, valid_token};
@@ -47,13 +47,13 @@ const STOP_AFTER: Duration = Duration::from_secs(1);
 const NO_VIDEO_AFTER: Duration = Duration::from_secs(5);
 const FINISH_WAIT: Duration = Duration::from_secs(5);
 const TOKEN_MAX: u64 = 4096;
-/// Backstop if snip dies: pipewiresrc counts source buffers (about 4 h at 60 Hz, longer on a still screen), ximagesrc
+/// Backstop if SnipFast dies: pipewiresrc counts source buffers (about 4 h at 60 Hz, longer on a still screen), ximagesrc
 /// is 4 h at 30 fps. The live limit is `MAX_RECORDING`.
 const MAX_RECORDING: Duration = Duration::from_secs(4 * 3600);
 const PW_BUFFERS: u32 = 864_000;
 const X11_BUFFERS: u32 = 432_000;
 /// pulsesrc buffers are `latency-time` long (set to 10 ms below), so this is 4 h. The portal's session is the live
-/// limit; this is the backstop that ends the audio branch (mp4mux only finishes when every pad has ended) if snip dies.
+/// limit; this is the backstop that ends the audio branch (mp4mux only finishes when every pad has ended) if SnipFast dies.
 /// The server may enlarge the segment (`actual-latency-time`, logged by the S3 probe): not verified, resize after S3.
 const AUDIO_BUFFERS: u32 = 1_440_000;
 /// Gap between the bar and the recorded area, in X px.
@@ -429,14 +429,14 @@ fn outcome(
 
 // ---- restore token (S4) ----------------------------------------------------------------------------------------
 
-/// `<state>/snip`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
+/// `<state>/snipfast`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
 fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = crate::config::abs(state)
         .or_else(|| crate::config::abs(home).map(|h| h.join(".local/state")))?;
-    Some(base.join("snip"))
+    Some(base.join("snipfast"))
 }
 
-/// `<state>/snip/screencast-<i>.token`: a restore token grants one monitor, so each monitor has its own file.
+/// `<state>/snipfast/screencast-<i>.token`: a restore token grants one monitor, so each monitor has its own file.
 fn token_path(
     state: Option<OsString>,
     home: Option<OsString>,
@@ -796,7 +796,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
 }
 
 /// The recorder thread: it is the pdeathsig parent of the child, so it spawns and then parks until the UI drops the
-/// stop sender (or snip dies). Returning ends the thread and the kernel sends SIGINT.
+/// stop sender (or SnipFast dies). Returning ends the thread and the kernel sends SIGINT.
 fn run_job(job: Job, tx: mpsc::Sender<Result<Recorder, String>>) {
     match launch(&job) {
         Ok((rec, stop_rx)) => match tx.send(Ok(rec)) {
@@ -1482,7 +1482,7 @@ mod tests {
 
     #[test]
     fn video_path_rules() {
-        let dir = std::env::temp_dir().join(format!("snip-rec-vp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("snipfast-rec-vp-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = |n: &str| dir.join(n);
         assert_eq!(video_path(p("a.mp4")).unwrap(), (p("a.mp4"), false));
@@ -1563,7 +1563,7 @@ mod tests {
     // ---- token ----
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("snip-rec-{}-{tag}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("snipfast-rec-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -1574,11 +1574,11 @@ mod tests {
         let o = |s: &str| Some(OsString::from(s));
         assert_eq!(
             token_path(o("/st"), o("/h"), 0),
-            Some("/st/snip/screencast-0.token".into())
+            Some("/st/snipfast/screencast-0.token".into())
         );
         assert_eq!(
             token_path(o("rel"), o("/h"), 2),
-            Some("/h/.local/state/snip/screencast-2.token".into())
+            Some("/h/.local/state/snipfast/screencast-2.token".into())
         );
         assert_eq!(token_path(None, None, 0), None);
         assert_eq!(token_path(o("rel"), o("rel"), 0), None);
@@ -1586,14 +1586,14 @@ mod tests {
         assert_ne!(token_path(o("/st"), None, 0), token_path(o("/st"), None, 1));
         assert_eq!(
             old_token_path(o("/st"), None),
-            Some("/st/snip/screencast.token".into())
+            Some("/st/snipfast/screencast.token".into())
         );
     }
 
     #[test]
     fn old_token_is_deleted() {
         let base = tmp("oldtok");
-        let dir = base.join("snip");
+        let dir = base.join("snipfast");
         fs::create_dir_all(&dir).unwrap();
         let (old, new, other) = (
             dir.join("screencast.token"),
@@ -1618,7 +1618,7 @@ mod tests {
     #[test]
     fn token_round_trip_and_rejections() {
         let base = tmp("tok");
-        let p = base.join("snip").join("screencast.token");
+        let p = base.join("snipfast").join("screencast.token");
         write_token(&p, "abc-123_DEF").unwrap();
         let mode = |q: &Path| fs::symlink_metadata(q).unwrap().mode() & 0o777;
         assert_eq!((mode(&p), mode(p.parent().unwrap())), (0o600, 0o700));
@@ -2022,10 +2022,10 @@ mod tests {
     /// Helper for `kill9_finalises`: runs only when the parent test sets the variable.
     #[test]
     fn kill9_helper() {
-        let Some(out) = std::env::var_os("SNIP_REC_HELPER_OUT") else {
+        let Some(out) = std::env::var_os("SNIPFAST_REC_HELPER_OUT") else {
             return;
         };
-        let audio = if std::env::var_os("SNIP_REC_HELPER_AUDIO").is_some() {
+        let audio = if std::env::var_os("SNIPFAST_REC_HELPER_AUDIO").is_some() {
             BOTH
         } else {
             NO_AUDIO
@@ -2070,8 +2070,8 @@ mod tests {
                     "--nocapture",
                     "--test-threads=1",
                 ])
-                .env("SNIP_REC_HELPER_OUT", &f)
-                .envs(audio.then_some(("SNIP_REC_HELPER_AUDIO", "1")))
+                .env("SNIPFAST_REC_HELPER_OUT", &f)
+                .envs(audio.then_some(("SNIPFAST_REC_HELPER_AUDIO", "1")))
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),
@@ -2089,7 +2089,7 @@ mod tests {
         let _ = helper.0.wait();
         assert!(
             wait_until(2, || gone(pid)),
-            "gst-launch outlived a SIGKILLed snip"
+            "gst-launch outlived a SIGKILLed snipfast"
         );
         assert_plain_mp4(&f);
         fs::remove_dir_all(&d).unwrap();

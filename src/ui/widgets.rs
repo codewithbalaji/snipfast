@@ -423,7 +423,7 @@ pub fn about(ctx: &egui::Context, open: &mut bool) {
     }
     let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
         ui.set_max_width(460.0);
-        ui.heading(concat!("Snip ", env!("CARGO_PKG_VERSION")));
+        ui.heading(concat!("SnipFast ", env!("CARGO_PKG_VERSION")));
         ui.add_space(8.0);
         ui.label("Icons: Fluent UI System Icons, Microsoft Corporation, MIT licence:");
         ui.add_space(4.0);

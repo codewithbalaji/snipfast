@@ -71,7 +71,7 @@ fn monitor_rects(conn: &impl Connection, root: Window, size: (u16, u16)) -> Vec<
         .map(|c| crtc_rects(&c, size))
         .unwrap_or_default();
     if monitors.is_empty() {
-        eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
+        eprintln!("snipfast: monitor layout unavailable; treating the desktop as one monitor");
         monitors.push(MonRect {
             x: 0,
             y: 0,
@@ -349,7 +349,7 @@ fn list_windows(conn: &impl Connection, root: Window, img: (u32, u32)) -> Vec<Px
         )
     };
     one().unwrap_or_else(|| {
-        eprintln!("snip: no window list from the window manager; window mode finds nothing");
+        eprintln!("snipfast: no window list from the window manager; window mode finds nothing");
         Vec::new()
     })
 }

@@ -87,7 +87,7 @@ impl<'a> App<'a> {
         }
     }
 
-    /// `snip` with no `--capture`: the main window.
+    /// `snipfast` with no `--capture`: the main window.
     pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         App {
             stage: Stage::Home(HomeState::new(
@@ -134,10 +134,10 @@ impl<'a> App<'a> {
     }
 }
 
-/// `snip: selection 400x300 pt -> 500x375 px` (R9). pt = px / ppp.
+/// `snipfast: selection 400x300 pt -> 500x375 px` (R9). pt = px / ppp.
 fn selection_line(w: u32, h: u32, ppp: f32) -> String {
     format!(
-        "snip: selection {}x{} pt -> {w}x{h} px",
+        "snipfast: selection {}x{} pt -> {w}x{h} px",
         (w as f32 / ppp).round(),
         (h as f32 / ppp).round()
     )
@@ -217,7 +217,7 @@ fn morph_to_recorder(ctx: &egui::Context) {
         },
         VC::InnerSize(egui::vec2(340.0, 130.0)),
         VC::WindowLevel(egui::WindowLevel::AlwaysOnTop),
-        VC::Title("Snip recording".into()),
+        VC::Title("SnipFast recording".into()),
     ] {
         ctx.send_viewport_cmd(c);
     }
@@ -235,7 +235,7 @@ fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
     }
     st.overlay = Some(ctx.input(|i| i.content_rect().size()));
     editor::fit_window(ctx, st);
-    ctx.send_viewport_cmd(VC::Title("Snip".into()));
+    ctx.send_viewport_cmd(VC::Title("SnipFast".into()));
 }
 
 impl eframe::App for App<'_> {
@@ -298,7 +298,7 @@ impl eframe::App for App<'_> {
                     if overlay::overlaps_earlier(st.mons(), i) {
                         continue; // mirrored monitor: a second window over the same area would hide the toolbar
                     }
-                    let id = egui::ViewportId::from_hash_of(("snip-mon", i));
+                    let id = egui::ViewportId::from_hash_of(("snipfast-mon", i));
                     let r = ctx.show_viewport_immediate(id, overlay::viewport(i), |ui, _| {
                         if handing_off {
                             ui.disable();
@@ -333,7 +333,7 @@ impl eframe::App for App<'_> {
                             let ok = fits(i.width(), i.height());
                             if !ok {
                                 eprintln!(
-                                    "snip: selection larger than 8192 px; pick a smaller area"
+                                    "snipfast: selection larger than 8192 px; pick a smaller area"
                                 );
                             }
                             ok
@@ -392,11 +392,11 @@ mod tests {
     fn selection_line_converts_px_to_pt() {
         assert_eq!(
             selection_line(500, 375, 1.25),
-            "snip: selection 400x300 pt -> 500x375 px"
+            "snipfast: selection 400x300 pt -> 500x375 px"
         );
         assert_eq!(
             selection_line(101, 50, 1.0),
-            "snip: selection 101x50 pt -> 101x50 px"
+            "snipfast: selection 101x50 pt -> 101x50 px"
         );
     }
 

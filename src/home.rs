@@ -5,7 +5,7 @@ use crate::ui::{self, Icon};
 use eframe::egui::{self, Key, Layout, Modifiers};
 
 /// Tooltip on every Window choice on Wayland: what GNOME's own screenshot tool does besides handing us the image.
-pub const WAYLAND_WINDOW_NOTE: &str = "GNOME's screenshot tool takes this snip. It also copies it to the clipboard (clipboard history can see it), saves a PNG that snip deletes (kept if you deny Share), adds a Recent files entry and shows a notification.";
+pub const WAYLAND_WINDOW_NOTE: &str = "GNOME's screenshot tool takes this snip. It also copies it to the clipboard (clipboard history can see it), saves a PNG that SnipFast deletes (kept if you deny Share), adds a Recent files entry and shows a notification.";
 
 const NO_VIDEO_TIP: &str = "Screen recording is not available on Windows yet";
 
@@ -115,7 +115,7 @@ pub fn new_controls(
             if video {
                 "Set the area in the capture window"
             } else {
-                "Snipping mode"
+                "Capture mode"
             },
             |ui| {
                 for m in [Mode::Rect, Mode::Window, Mode::Full, Mode::Free] {
@@ -170,14 +170,18 @@ pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool, window: bool
     egui::CentralPanel::default()
         .frame(ui::home_frame(ui.visuals()))
         .show(ui, |ui| {
-            let mut pieces = vec![("Press ".to_string(), false)];
+            let mut pieces = vec![
+                ("Press ".to_string(), false),
+                ("New".into(), true),
+                (" or ".into(), false),
+            ];
             for (i, k) in st.keys.iter().enumerate() {
                 if i > 0 {
-                    pieces.push((" + ".into(), false));
+                    pieces.push(("+".into(), false));
                 }
                 pieces.push((k.clone(), true));
             }
-            pieces.push((" to start a snip".into(), false));
+            pieces.push((" to take a screenshot".into(), false));
             let r = ui::hint(ui, &pieces);
             if cfg!(target_os = "linux") && st.keys.len() > 1 {
                 r.on_hover_text(

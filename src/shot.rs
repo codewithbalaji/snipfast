@@ -117,7 +117,7 @@ pub fn full_rect(shot: &Shot) -> MonRect {
     if fits(w, h) {
         whole
     } else {
-        eprintln!("snip: desktop larger than {MAX_TEX} px; Full uses monitor 0");
+        eprintln!("snipfast: desktop larger than {MAX_TEX} px; Full uses monitor 0");
         shot.monitors.first().copied().unwrap_or(whole)
     }
 }

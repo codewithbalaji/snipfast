@@ -1,7 +1,15 @@
 [package]
-name = "snip"
+name = "snipfast"
 version = "0.1.0"
 edition = "2024"
+# Highest rust-version among the locked dependencies (eframe/egui 0.38 need 1.95); not built with 1.95 itself.
+rust-version = "1.95"
+description = "Small, private screenshot tool: capture, annotate, copy text with OCR, and record your screen. No network code."
+license = "MIT"
+repository = "https://github.com/codewithbalaji/snipfast"
+readme = "README.md"
+keywords = ["screenshot", "snipping-tool", "wayland", "ocr", "screen-recorder"]
+categories = ["multimedia::images", "multimedia::video"]
 publish = false
 
 [profile.release]

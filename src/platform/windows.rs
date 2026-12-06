@@ -37,7 +37,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
         None
     };
     if stitched.is_none() {
-        eprintln!("snip: desktop too large to stitch; using monitor 0");
+        eprintln!("snipfast: desktop too large to stitch; using monitor 0");
         stitched = grab(1)?;
     }
     let (image, mons, origin) = stitched

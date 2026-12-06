@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn find_rules() {
         let uid = my_uid().unwrap();
-        let base = std::env::temp_dir().join(format!("snip-ocr-find-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("snipfast-ocr-find-{}", std::process::id()));
         let mk = |name: &str| {
             let d = base.join(name);
             std::fs::create_dir_all(&d).unwrap();

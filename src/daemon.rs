@@ -1,8 +1,8 @@
-//! `snip --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
-//! start. A trigger starts `snip --capture --mode <default_mode>` as a separate process, so a dead daemon never takes a
-//! running snip down with it. One instance only (lock file, S14).
+//! `snipfast --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
+//! start. A trigger starts `snipfast --capture --mode <default_mode>` as a separate process, so a dead daemon never takes a
+//! running SnipFast down with it. One instance only (lock file, S14).
 use crate::app::Spawn;
-use crate::{EXIT_DONE, EXIT_UI, Mode, config};
+use crate::{APP_ID, EXIT_DONE, EXIT_UI, Mode, config};
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io;
@@ -12,9 +12,6 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-
-/// Must match the .desktop file name (assets/), because the portal looks the app up by it.
-pub const APP_ID: &str = "io.github.codewithbalaji.Snip";
 const DEFAULT_HOTKEY: &str = "Super+Shift+S";
 /// A trigger fires only after this much quiet (X11 and Wayland autorepeat keep sending presses while a key is held).
 const QUIET: Duration = Duration::from_secs(1);
@@ -69,7 +66,7 @@ impl Hotkey {
         s
     }
 
-    /// The pieces to show on screen, Super first as on Windows: `["Super", "Shift", "S"]`.
+    /// The pieces to show on screen, Super first: `["Super", "Shift", "S"]`.
     pub fn label_parts(&self) -> Vec<String> {
         let mut v: Vec<String> = [
             (self.sup, "Super"),
@@ -189,17 +186,17 @@ pub fn should_fire(last: Option<Instant>, now: Instant) -> bool {
 // ---- single instance (S14) ----
 
 /// `runtime`: `$XDG_RUNTIME_DIR`, already checked by `runtime_dir_ok`. Otherwise the state folder: an absolute
-/// `$XDG_STATE_HOME`, else `$HOME/.local/state`, plus `snip/daemon.lock`. Never a hard-coded /tmp.
+/// `$XDG_STATE_HOME`, else `$HOME/.local/state`, plus `snipfast/daemon.lock`. Never a hard-coded /tmp.
 pub fn lock_path(
     runtime: Option<PathBuf>,
     state: Option<OsString>,
     home: Option<OsString>,
 ) -> Option<PathBuf> {
     if let Some(r) = runtime {
-        return Some(r.join("snip-daemon.lock"));
+        return Some(r.join("snipfast-daemon.lock"));
     }
     let base = config::abs(state).or_else(|| config::abs(home).map(|h| h.join(".local/state")))?;
-    Some(base.join("snip").join("daemon.lock"))
+    Some(base.join("snipfast").join("daemon.lock"))
 }
 
 fn my_uid() -> io::Result<u32> {
@@ -221,7 +218,7 @@ fn runtime_dir_ok(dir: &Path, uid: u32) -> bool {
 
 /// `Ok(None)` = another daemon holds the lock. The file stays empty and is never read. Opened O_CLOEXEC (the std
 /// default), so snips we start do not inherit the lock.
-/// `make_dir`: `path` is `<state>/snip/daemon.lock`; the folder is created 0700 and must then pass `private_dir`
+/// `make_dir`: `path` is `<state>/snipfast/daemon.lock`; the folder is created 0700 and must then pass `private_dir`
 /// (no chmod, an existing wrong folder is an error).
 pub fn take_lock(path: &Path, make_dir: bool) -> io::Result<Option<File>> {
     if make_dir {
@@ -329,21 +326,22 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
         .map_err(|e| format!("portal registry: {e}"))?;
     let gs = GlobalShortcuts::new().await.map_err(e)?; // default connection, never `with_connection`
     let session = gs.create_session(Default::default()).await.map_err(e)?;
-    let shortcut = NewShortcut::new("snip", "Start a snip").preferred_trigger(hk.portal().as_str());
+    let shortcut =
+        NewShortcut::new("snipfast", "Take a screenshot").preferred_trigger(hk.portal().as_str());
     let bound = gs
         .bind_shortcuts(&session, &[shortcut], None, Default::default())
         .await
         .map_err(e)?
         .response()
         .map_err(e)?;
-    match bound.shortcuts().iter().find(|s| s.id() == "snip") {
+    match bound.shortcuts().iter().find(|s| s.id() == "snipfast") {
         None => return Err("the shortcut was not bound".into()),
-        Some(s) => eprintln!("snip: hotkey {}", s.trigger_description()),
+        Some(s) => eprintln!("snipfast: hotkey {}", s.trigger_description()),
     }
     let mut acts = gs.receive_activated().await.map_err(e)?;
     while let Some(a) = acts.next().await {
         // Not verified: whether the portal sends `Activated` only to the session owner. This process binds one session.
-        if a.shortcut_id() == "snip" && tx.send(Msg::Snip(token_from(a.options()))).is_err() {
+        if a.shortcut_id() == "snipfast" && tx.send(Msg::Snip(token_from(a.options()))).is_err() {
             return Ok(());
         }
     }
@@ -351,16 +349,16 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
 }
 
 /// Tray icon with "New snip" and "Quit". ksni has no activation-token support, so tray snips start without a token.
-struct SnipTray {
+struct SnipFastTray {
     tx: mpsc::Sender<Msg>,
 }
 
-impl ksni::Tray for SnipTray {
+impl ksni::Tray for SnipFastTray {
     fn id(&self) -> String {
-        "snip".into()
+        "snipfast".into()
     }
     fn title(&self) -> String {
-        "Snip".into()
+        "SnipFast".into()
     }
     fn icon_name(&self) -> String {
         "applets-screenshooter-symbolic".into()
@@ -370,7 +368,7 @@ impl ksni::Tray for SnipTray {
     }
     /// Also called at start when no watcher exists yet (`assume_sni_available`). Fixed text; true = keep re-registering.
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
-        eprintln!("snip: no tray host yet; the icon appears when one starts");
+        eprintln!("snipfast: no tray host yet; the icon appears when one starts");
         true
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -400,12 +398,12 @@ impl ksni::Tray for SnipTray {
 /// The handle is kept for the whole run; whether dropping it removes the icon is not verified. `assume_sni_available`:
 /// at login the AppIndicator watcher may not be up yet, so a missing watcher is not an error (the icon appears when it
 /// starts). `None` only if the tray service itself could not start (for example no session bus).
-fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipTray>> {
+fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipFastTray>> {
     use ksni::blocking::TrayMethods;
-    match (SnipTray { tx }).assume_sni_available(true).spawn() {
+    match (SnipFastTray { tx }).assume_sni_available(true).spawn() {
         Ok(h) => Some(h),
         Err(_) => {
-            eprintln!("snip: the tray could not start; hotkey only");
+            eprintln!("snipfast: the tray could not start; hotkey only");
             None
         }
     }
@@ -471,13 +469,13 @@ fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
 pub fn run() -> ExitCode {
     let cfg = config::load();
     if let Some(w) = &cfg.warning {
-        eprintln!("snip: {w}");
+        eprintln!("snipfast: {w}");
     }
     // First, before the portal, the tray or X11: a second daemon must not show a dialog or a second icon.
     let _lock = match acquire_lock() {
         Ok(Some(f)) => f,
         Ok(None) => {
-            eprintln!("snip: the daemon is already running");
+            eprintln!("snipfast: the daemon is already running");
             return ExitCode::from(EXIT_DONE);
         }
         Err(e) => {
@@ -489,14 +487,14 @@ pub fn run() -> ExitCode {
     let exe = match std::env::current_exe() {
         Ok(p) if p.is_file() => p,
         _ => {
-            crate::report("Could not find the snip binary to start snips with.");
+            crate::report("Could not find the snipfast binary to start snips with.");
             return ExitCode::from(EXIT_UI);
         }
     };
     let hk = match parse_hotkey(&cfg.hotkey) {
         Ok(h) => h,
         Err(why) => {
-            eprintln!("snip: hotkey invalid ({why}), using {DEFAULT_HOTKEY}");
+            eprintln!("snipfast: hotkey invalid ({why}), using {DEFAULT_HOTKEY}");
             parse_hotkey(DEFAULT_HOTKEY).ok().flatten()
         }
     };
@@ -547,7 +545,7 @@ fn run_loop(
                     continue; // the token is dropped here
                 }
                 if live.load(SeqCst) >= MAX_LIVE {
-                    eprintln!("snip: {MAX_LIVE} snips are still running; not starting another");
+                    eprintln!("snipfast: {MAX_LIVE} snips are still running; not starting another");
                     continue;
                 }
                 let s = Spawn {
@@ -555,11 +553,11 @@ fn run_loop(
                     token,
                 };
                 if let Err(e) = spawn(s) {
-                    eprintln!("snip: {e}");
+                    eprintln!("snipfast: {e}");
                 }
             }
             Msg::HotkeyGone(why) => {
-                eprintln!("snip: hotkey off: {why}");
+                eprintln!("snipfast: hotkey off: {why}");
                 if tray_failed {
                     return EXIT_UI;
                 }
@@ -567,7 +565,7 @@ fn run_loop(
             Msg::Quit => return EXIT_DONE,
         }
     }
-    eprintln!("snip: hotkey and tray both stopped");
+    eprintln!("snipfast: hotkey and tray both stopped");
     EXIT_UI
 }
 
@@ -590,8 +588,10 @@ mod tests {
         }
     }
     fn tmp(name: &str) -> Tmp {
-        let d =
-            std::env::temp_dir().join(format!("snip-daemon-test-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!(
+            "snipfast-daemon-test-{}-{name}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Tmp(d)
@@ -707,19 +707,19 @@ mod tests {
         let rt = Some(PathBuf::from("/run/user/1"));
         assert_eq!(
             lock_path(rt, s("/st"), s("/h")),
-            Some(PathBuf::from("/run/user/1/snip-daemon.lock"))
+            Some(PathBuf::from("/run/user/1/snipfast-daemon.lock"))
         );
         assert_eq!(
             lock_path(None, s("/st"), s("/h")),
-            Some(PathBuf::from("/st/snip/daemon.lock"))
+            Some(PathBuf::from("/st/snipfast/daemon.lock"))
         );
         assert_eq!(
             lock_path(None, s("rel"), s("/h")),
-            Some(PathBuf::from("/h/.local/state/snip/daemon.lock"))
+            Some(PathBuf::from("/h/.local/state/snipfast/daemon.lock"))
         );
         assert_eq!(
             lock_path(None, None, s("/h")),
-            Some(PathBuf::from("/h/.local/state/snip/daemon.lock"))
+            Some(PathBuf::from("/h/.local/state/snipfast/daemon.lock"))
         );
         assert_eq!(lock_path(None, None, None), None);
         assert_eq!(lock_path(None, s(""), s("rel")), None);
@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn take_lock_exclusive_and_modes() {
         let d = tmp("lock");
-        let p = d.join("snip").join("daemon.lock");
+        let p = d.join("snipfast").join("daemon.lock");
         let first = take_lock(&p, true).unwrap();
         assert!(first.is_some());
         assert!(take_lock(&p, true).unwrap().is_none());
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn held_while_another_fd_has_the_lock() {
-        let p = tmp("held").join("snip").join("daemon.lock");
+        let p = tmp("held").join("snipfast").join("daemon.lock");
         assert!(!held(&p, true));
         let first = take_lock(&p, true).unwrap();
         assert!(held(&p, true));
@@ -802,7 +802,7 @@ mod tests {
     #[test]
     fn take_lock_refuses_open_or_linked_folder() {
         let d = tmp("badlock");
-        let open = d.join("snip");
+        let open = d.join("snipfast");
         std::fs::create_dir(&open).unwrap();
         chmod(&open, 0o777);
         assert!(take_lock(&open.join("daemon.lock"), true).is_err());

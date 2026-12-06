@@ -57,7 +57,7 @@ fn left(g: &mut Gallery, ui: &mut Ui, new_label: bool) {
         &mut g.mode,
     );
     ui.add_space(8.0);
-    ui::dropdown_button(ui, "shape", ui::RECT, "Snipping mode", shape_menu);
+    ui::dropdown_button(ui, "shape", ui::RECT, "Capture mode", shape_menu);
     ui::dropdown_button(
         ui,
         "delay",
@@ -90,12 +90,14 @@ fn home(g: &mut Gallery, ui: &mut Ui) {
                 ui,
                 &[
                     ("Press ", false),
+                    ("New", true),
+                    (" or ", false),
                     ("Super", true),
-                    (" + ", false),
+                    ("+", false),
                     ("Shift", true),
-                    (" + ", false),
+                    ("+", false),
                     ("S", true),
-                    (" to start a snip", false),
+                    (" to take a screenshot", false),
                 ],
             );
         });
@@ -184,7 +186,7 @@ fn page3(ui: &mut Ui) {
                         &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", true)],
                         &mut m,
                     );
-                    ui::dropdown_button(ui, "s", ui::RECT, "Snipping mode", shape_menu);
+                    ui::dropdown_button(ui, "s", ui::RECT, "Capture mode", shape_menu);
                     ui::separator(ui);
                     ui::icon_button(ui, ui::DISMISS, "Close (Esc)");
                 });

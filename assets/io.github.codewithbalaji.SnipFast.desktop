@@ -1,8 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Snip
-Comment=Screenshot snipping tool
-Exec=/ABSOLUTE/PATH/TO/snip
+Name=SnipFast
+GenericName=Screenshot Tool
+Comment=Take screenshots, annotate them, copy text and record your screen
+Exec=/ABSOLUTE/PATH/TO/snipfast
 Icon=applets-screenshooter-symbolic
 Terminal=false
 Categories=Utility;Graphics;
+Keywords=screenshot;snip;capture;screen;recorder;ocr;annotate;
