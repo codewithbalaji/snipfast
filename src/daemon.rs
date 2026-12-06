@@ -231,19 +231,21 @@ fn acquire_lock() -> io::Result<Option<File>> {
 
 // ---- hotkey threads ----
 
-/// Returns after starting a thread that sends `Snip` on each press, and `HotkeyGone` if it stops.
+/// Returns after starting a thread that sends `Snip` on each press, and `HotkeyGone` if it stops (also on a panic).
+/// `Ok(())` from the backends means the receiver is gone, so there is nobody to tell.
 fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
     std::thread::spawn(move || {
-        let why = if crate::platform::wayland() {
-            match pollster::block_on(portal_hotkey(hk, &tx)) {
-                Ok(()) => "session bus connection lost".to_string(), // a portal restart does NOT end the stream
-                Err(e) => e,
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if crate::platform::wayland() {
+                pollster::block_on(portal_hotkey(hk, &tx))
+            } else {
+                x11_hotkey(hk, &tx)
             }
-        } else {
-            match x11_hotkey(hk, &tx) {
-                Ok(()) => "the X11 connection closed".to_string(),
-                Err(e) => e,
-            }
+        }));
+        let why = match ran {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e,
+            Err(_) => "the hotkey thread panicked".to_string(),
         };
         let _ = tx.send(Msg::HotkeyGone(why));
     });
@@ -262,7 +264,7 @@ fn token_from(
         .and_then(valid_token)
 }
 
-/// GNOME and KDE on Wayland: the GlobalShortcuts portal. Returns the reason text when it stops. No error text here
+/// GNOME and KDE on Wayland: the GlobalShortcuts portal. Returns the reason text when it stops (`Ok` = receiver gone). No error text here
 /// carries a token. The `session` and the portal proxy live for the whole call.
 async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
@@ -292,10 +294,10 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
     while let Some(a) = acts.next().await {
         // Not verified: whether the portal sends `Activated` only to the session owner. This process binds one session.
         if a.shortcut_id() == "snip" && tx.send(Msg::Snip(token_from(a.options()))).is_err() {
-            break;
+            return Ok(());
         }
     }
-    Ok(())
+    Err("session bus connection lost".into()) // a portal restart does NOT end the stream
 }
 
 /// Tray icon with "New snip" and "Quit". ksni has no activation-token support, so tray snips start without a token.
@@ -315,6 +317,11 @@ impl ksni::Tray for SnipTray {
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         let _ = self.tx.send(Msg::Snip(None));
+    }
+    /// Also called at start when no watcher exists yet (`assume_sni_available`). Fixed text; true = keep re-registering.
+    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+        eprintln!("snip: no tray host yet; the icon appears when one starts");
+        true
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
@@ -340,14 +347,15 @@ impl ksni::Tray for SnipTray {
     }
 }
 
-/// The handle is kept for the whole run; whether dropping it removes the icon is not verified. `None` = no tray
-/// (GNOME without the AppIndicator extension has no StatusNotifierWatcher).
+/// The handle is kept for the whole run; whether dropping it removes the icon is not verified. `assume_sni_available`:
+/// at login the AppIndicator watcher may not be up yet, so a missing watcher is not an error (the icon appears when it
+/// starts). `None` only if the tray service itself could not start (for example no session bus).
 fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipTray>> {
     use ksni::blocking::TrayMethods;
-    match (SnipTray { tx }).spawn() {
+    match (SnipTray { tx }).assume_sni_available(true).spawn() {
         Ok(h) => Some(h),
         Err(_) => {
-            eprintln!("snip: no tray (GNOME needs the AppIndicator extension); hotkey only");
+            eprintln!("snip: the tray could not start; hotkey only");
             None
         }
     }
@@ -365,7 +373,7 @@ fn keycode_for(min: u8, per: u8, keysyms: &[u32], sym: u32) -> Option<u8> {
 }
 
 /// X11: grab the key on the root window. One grab per NumLock and CapsLock combination, or a lit lock key would hide
-/// the hotkey. Returns the reason text when it stops. If one grab fails, returning drops the connection, which releases
+/// the hotkey. Returns the reason text when it stops (`Ok` = receiver gone). If one grab fails, returning drops the connection, which releases
 /// the grabs that did succeed.
 fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
     use x11rb::connection::Connection;
@@ -453,11 +461,31 @@ pub fn run() -> ExitCode {
         crate::report("Nothing to run: no hotkey and no tray icon.");
         return ExitCode::from(EXIT_UI);
     }
-    run_loop(&rx, &exe, !tray_ok)
+    let live = Arc::new(AtomicUsize::new(0));
+    let code = run_loop(&rx, !tray_ok, &live, quiet_default_mode, |s| {
+        crate::spawn_exe(&exe, s, Some(&live))
+    });
+    ExitCode::from(code)
 }
 
-fn run_loop(rx: &mpsc::Receiver<Msg>, exe: &Path, tray_failed: bool) -> ExitCode {
-    let live = Arc::new(AtomicUsize::new(0));
+/// `default_mode` for one trigger, read again each time so a config edit applies without a restart. Parse errors were
+/// printed once at start, so this path is silent and falls back to Rect.
+fn quiet_default_mode() -> Mode {
+    config::config_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| config::parse(&t).ok())
+        .map_or(Mode::Rect, |c| c.default_mode)
+}
+
+/// The trigger loop. `live` is the count of running children (`spawn` increments it, a reaper decrements it).
+/// Returns the exit code: it only gets past the loop when every sender is gone, which is a failure.
+fn run_loop(
+    rx: &mpsc::Receiver<Msg>,
+    tray_failed: bool,
+    live: &AtomicUsize,
+    mode: impl Fn() -> Mode,
+    mut spawn: impl FnMut(Spawn) -> Result<(), String>,
+) -> u8 {
     let mut last: Option<Instant> = None;
     for msg in rx {
         match msg {
@@ -472,25 +500,25 @@ fn run_loop(rx: &mpsc::Receiver<Msg>, exe: &Path, tray_failed: bool) -> ExitCode
                     eprintln!("snip: {MAX_LIVE} snips are still running; not starting another");
                     continue;
                 }
-                let mode: Mode = config::load().default_mode; // re-read, so a config edit applies without a restart
                 let s = Spawn {
-                    args: crate::daemon_args(mode),
+                    args: crate::daemon_args(mode()),
                     token,
                 };
-                if let Err(e) = crate::spawn_exe(exe, s, Some(&live)) {
+                if let Err(e) = spawn(s) {
                     eprintln!("snip: {e}");
                 }
             }
             Msg::HotkeyGone(why) => {
                 eprintln!("snip: hotkey off: {why}");
                 if tray_failed {
-                    return ExitCode::from(EXIT_UI);
+                    return EXIT_UI;
                 }
             }
-            Msg::Quit => return ExitCode::from(EXIT_DONE),
+            Msg::Quit => return EXIT_DONE,
         }
     }
-    ExitCode::from(EXIT_DONE)
+    eprintln!("snip: hotkey and tray both stopped");
+    EXIT_UI
 }
 
 #[cfg(test)]
@@ -730,5 +758,52 @@ mod tests {
             last,
             last.unwrap() + Duration::from_millis(900)
         ));
+    }
+
+    #[test]
+    fn trigger_loop() {
+        let run = |msgs: Vec<Msg>, live: usize, tray_failed: bool| {
+            let (tx, rx) = mpsc::channel();
+            for m in msgs {
+                tx.send(m).unwrap();
+            }
+            drop(tx);
+            let live = AtomicUsize::new(live);
+            let mut spawned = Vec::new();
+            let code = run_loop(
+                &rx,
+                tray_failed,
+                &live,
+                || Mode::Full,
+                |s| {
+                    spawned.push((s.args, s.token));
+                    Ok(())
+                },
+            );
+            (code, spawned)
+        };
+        let snip = |t: &str| Msg::Snip(Some(t.to_string()));
+        // The second trigger comes within the quiet period: dropped, and its token goes nowhere.
+        let (code, spawned) = run(vec![snip("a"), snip("b")], 0, false);
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(spawned[0].1.as_deref(), Some("a"));
+        assert_eq!(spawned[0].0, crate::daemon_args(Mode::Full));
+        assert_eq!(code, EXIT_UI, "all senders gone is a failure");
+        // At the cap: nothing starts.
+        assert!(run(vec![snip("a")], MAX_LIVE, false).1.is_empty());
+        assert_eq!(run(vec![snip("a")], MAX_LIVE - 1, false).1.len(), 1);
+        // Exit codes.
+        assert_eq!(
+            run(vec![Msg::Quit, snip("a")], 0, false),
+            (EXIT_DONE, vec![])
+        );
+        assert_eq!(
+            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, true).0,
+            EXIT_UI
+        );
+        assert_eq!(
+            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, false).0,
+            EXIT_DONE
+        );
     }
 }
