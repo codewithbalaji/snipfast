@@ -158,15 +158,15 @@ fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
     close(sw * mh, mw * sh)
 }
 
-/// ".mp4" is appended unless the extension is already mp4 (any case). An appended name that exists is refused: the
-/// save dialog confirmed an overwrite of the name the user typed, not of this one (S8).
-fn video_path(p: PathBuf) -> Result<PathBuf, String> {
+/// ".mp4" is appended unless the extension is already mp4 (any case); the bool says it was. An appended name that
+/// exists is refused: the save dialog confirmed an overwrite of the name the user typed, not of this one (S8).
+fn video_path(p: PathBuf) -> Result<(PathBuf, bool), String> {
     let is_mp4 = p
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
     if is_mp4 {
-        return Ok(p);
+        return Ok((p, false));
     }
     let mut s = p.into_os_string();
     s.push(".mp4");
@@ -174,7 +174,7 @@ fn video_path(p: PathBuf) -> Result<PathBuf, String> {
     if fs::symlink_metadata(&p).is_ok() {
         return Err("A file with that name plus .mp4 already exists; choose another name".into());
     }
-    Ok(p)
+    Ok((p, true))
 }
 
 fn fmt_elapsed(d: Duration) -> String {
@@ -252,10 +252,20 @@ fn env_token_path() -> Option<PathBuf> {
 fn read_token(p: &Path) -> Option<String> {
     let uid = child::my_uid()?;
     let m = fs::symlink_metadata(p).ok()?;
+    // The handle must be the very file that was checked (no swap in between); the read is capped.
     let text = (m.is_file() && m.uid() == uid && m.mode() & 0o077 == 0 && m.len() <= TOKEN_MAX)
-        .then(|| fs::read_to_string(p).ok())
+        .then(|| File::open(p).ok())
         .flatten()
-        .filter(|t| t.bytes().all(|b| b.is_ascii_graphic()))
+        .filter(|f| {
+            f.metadata()
+                .is_ok_and(|h| (h.dev(), h.ino()) == (m.dev(), m.ino()))
+        })
+        .and_then(|f| {
+            let mut t = String::new();
+            io::Read::read_to_string(&mut io::Read::take(f, TOKEN_MAX + 1), &mut t).ok()?;
+            Some(t)
+        })
+        .filter(|t| t.len() as u64 <= TOKEN_MAX && t.bytes().all(|b| b.is_ascii_graphic()))
         .and_then(|t| valid_token(&t));
     if text.is_none() {
         let _ = fs::remove_file(p);
@@ -296,23 +306,29 @@ fn write_token(p: &Path, t: &str) -> io::Result<()> {
 
 // ---- output file -----------------------------------------------------------------------------------------------
 
-/// Absent or a regular file (not a symlink, FIFO or device). 0644 minus umask for a new file; an existing file keeps
-/// its mode (the dialog already confirmed the overwrite).
-fn open_output(path: &Path) -> Result<File, String> {
-    match fs::symlink_metadata(path) {
+/// Absent or a regular file (not a symlink, FIFO or device). A new file (always, if `appended`) is made with
+/// `create_new` (O_EXCL: refuses a symlink planted meanwhile), 0644 minus umask. An existing file must be the one
+/// just checked and ours, and keeps its mode (the dialog already confirmed the overwrite); it is truncated only then.
+fn open_output(path: &Path, appended: bool) -> Result<File, String> {
+    let checked = match fs::symlink_metadata(path) {
         Ok(m) if !m.is_file() => return Err("The output path is not a regular file".into()),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(format!("Cannot use the output path: {e}"));
-        }
-        _ => {}
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot use the output path: {e}")),
+    };
+    let mut o = OpenOptions::new();
+    o.write(true).mode(0o644);
+    let err = |e: io::Error| format!("Cannot create the video file: {e}");
+    let Some(checked) = checked.filter(|_| !appended) else {
+        return o.create_new(true).open(path).map_err(err);
+    };
+    let f = o.open(path).map_err(err)?;
+    let h = f.metadata().map_err(err)?;
+    if (h.dev(), h.ino()) != (checked.dev(), checked.ino()) || Some(h.uid()) != child::my_uid() {
+        return Err("The output file changed or is not yours".into());
     }
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|e| format!("Cannot create the video file: {e}"))
+    f.set_len(0).map_err(err)?;
+    Ok(f)
 }
 
 /// Deletes `path` only if our handle says 0 bytes and the path still names that same file (dev, ino).
@@ -400,6 +416,8 @@ struct Job {
     rect: PxRect,
     mon: MonRect,
     path: PathBuf,
+    /// ".mp4" was appended to the typed name: the file must not exist yet.
+    appended: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -472,10 +490,11 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
         return Err(CANCELLED.into());
     }
     let toks = pipeline(src, job.rect, job.mon).ok_or("The selected area is too small")?;
-    let out = open_output(&job.path)?;
-    let keep = out
-        .try_clone()
-        .map_err(|e| format!("Cannot use the video file: {e}"))?;
+    let out = open_output(&job.path, job.appended)?;
+    let keep = out.try_clone().map_err(|e| {
+        empty_cleanup(&out, &job.path);
+        format!("Cannot use the video file: {e}")
+    })?;
     let stdin = match cast.as_mut().and_then(|c| c.fd.take()) {
         Some(fd) => Stdio::from(fd),
         None => Stdio::null(),
@@ -497,9 +516,10 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
             std::env::var_os("HOME"),
         ));
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not start the recorder: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        empty_cleanup(&keep, &job.path);
+        format!("Could not start the recorder: {e}")
+    })?;
     drop(cmd); // the Command still owns the fds it was given
     if !wait_exec(&mut child, &gst) {
         let _ = child.kill();
@@ -548,7 +568,7 @@ fn start_job(job: Job) -> mpsc::Receiver<Result<Recorder, String>> {
 
 // ---- window ----------------------------------------------------------------------------------------------------
 
-type Ready = (PathBuf, PxRect, MonRect);
+type Ready = (PathBuf, PxRect, MonRect, bool);
 
 pub enum RecState {
     /// The save dialog is open.
@@ -628,7 +648,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
     *st = match cur {
         RecState::Path { rx, rect, mon } => match rx.try_recv() {
             Ok(Some(p)) => match video_path(p) {
-                Ok(path) => RecState::Ready((path, rect, mon)),
+                Ok((path, appended)) => RecState::Ready((path, rect, mon, appended)),
                 Err(e) => RecState::Done(Err(e)),
             },
             Err(mpsc::TryRecvError::Empty) => {
@@ -669,6 +689,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                     rect: r.1,
                     mon: r.2,
                     path: r.0.clone(),
+                    appended: r.3,
                     cancel: cancel.clone(),
                 });
                 RecState::Starting {
@@ -956,10 +977,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("snip-rec-vp-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = |n: &str| dir.join(n);
-        assert_eq!(video_path(p("a.mp4")).unwrap(), p("a.mp4"));
-        assert_eq!(video_path(p("a.MP4")).unwrap(), p("a.MP4"));
-        assert_eq!(video_path(p("a b!c")).unwrap(), p("a b!c.mp4"));
-        assert_eq!(video_path(p("a.mkv")).unwrap(), p("a.mkv.mp4"));
+        assert_eq!(video_path(p("a.mp4")).unwrap(), (p("a.mp4"), false));
+        assert_eq!(video_path(p("a.MP4")).unwrap(), (p("a.MP4"), false));
+        assert_eq!(video_path(p("a b!c")).unwrap(), (p("a b!c.mp4"), true));
+        assert_eq!(video_path(p("a.mkv")).unwrap(), (p("a.mkv.mp4"), true));
         fs::write(p("x.mp4"), b"1").unwrap();
         assert!(video_path(p("x")).is_err(), "appended name exists");
         assert!(
@@ -1097,7 +1118,7 @@ mod tests {
     fn open_output_rules() {
         let d = tmp("out");
         let f = d.join("a.mp4");
-        drop(open_output(&f).unwrap());
+        drop(open_output(&f, false).unwrap());
         assert_eq!(
             fs::metadata(&f).unwrap().mode() & 0o777 & !0o022,
             0o644 & !0o022
@@ -1105,16 +1126,25 @@ mod tests {
         // An existing file is truncated and keeps its mode.
         fs::write(&f, b"old").unwrap();
         fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
-        drop(open_output(&f).unwrap());
+        drop(open_output(&f, false).unwrap());
         assert_eq!(fs::metadata(&f).unwrap().len(), 0);
         assert_eq!(fs::metadata(&f).unwrap().mode() & 0o777, 0o600);
         // A symlink or a folder is refused and nothing behind the link is touched.
         let t = d.join("t");
         fs::write(&t, b"keep").unwrap();
         std::os::unix::fs::symlink(&t, d.join("l.mp4")).unwrap();
-        assert!(open_output(&d.join("l.mp4")).is_err());
+        assert!(open_output(&d.join("l.mp4"), false).is_err());
         assert_eq!(fs::read(&t).unwrap(), b"keep");
-        assert!(open_output(&d).is_err());
+        assert!(open_output(&d, false).is_err());
+        // An appended name never reuses a file: an existing one (or a link) is refused and left alone.
+        assert!(open_output(&f, true).is_err());
+        assert!(open_output(&d.join("l.mp4"), true).is_err());
+        assert_eq!(fs::read(&t).unwrap(), b"keep");
+        let dangling = d.join("dangling.mp4");
+        std::os::unix::fs::symlink(d.join("nowhere"), &dangling).unwrap();
+        assert!(open_output(&dangling, true).is_err() && !d.join("nowhere").exists());
+        drop(open_output(&d.join("new.mp4"), true).unwrap());
+        assert!(d.join("new.mp4").is_file());
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1123,17 +1153,17 @@ mod tests {
         let d = tmp("clean");
         let f = d.join("e.mp4");
         // 0 bytes, same file: deleted.
-        let h = open_output(&f).unwrap();
+        let h = open_output(&f, false).unwrap();
         empty_cleanup(&h, &f);
         assert!(!f.exists());
         // 0 bytes but the path now names another file: kept.
-        let h = open_output(&f).unwrap();
+        let h = open_output(&f, false).unwrap();
         fs::remove_file(&f).unwrap();
         fs::write(&f, b"someone else").unwrap();
         empty_cleanup(&h, &f);
         assert!(f.exists());
         // Non-empty: kept.
-        let mut h = open_output(&d.join("n.mp4")).unwrap();
+        let mut h = open_output(&d.join("n.mp4"), false).unwrap();
         io::Write::write_all(&mut h, b"x").unwrap();
         empty_cleanup(&h, &d.join("n.mp4"));
         assert!(d.join("n.mp4").exists());
@@ -1175,6 +1205,7 @@ mod tests {
             rect: r(0, 0, 320, 240),
             mon: m(0, 0, 320, 240),
             path: path.to_path_buf(),
+            appended: false,
             cancel: Arc::new(AtomicBool::new(false)),
         });
         rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
