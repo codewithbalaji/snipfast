@@ -416,7 +416,8 @@ pub fn icon_menu_button(
     r
 }
 
-/// The About dialog: version, the icon licence. `open` is cleared when it is closed.
+/// The About dialog: name, version, project licence; third-party notices folded away (MIT requires
+/// shipping them, not showing them first). `open` is cleared when it is closed.
 pub fn about(ctx: &egui::Context, open: &mut bool) {
     if !*open {
         return;
@@ -424,15 +425,22 @@ pub fn about(ctx: &egui::Context, open: &mut bool) {
     let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
         ui.set_max_width(460.0);
         ui.heading(concat!("SnipFast ", env!("CARGO_PKG_VERSION")));
+        ui.label("Snip it, mark it, copy the text, record it. Nothing leaves your computer.");
         ui.add_space(8.0);
-        ui.label("Icons: Fluent UI System Icons, Microsoft Corporation, MIT licence:");
-        ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(include_str!(
-                "../../assets/fonts/LICENSE-fluentui-system-icons.txt"
-            ))
-            .size(10.0),
-        );
+        ui.label("Free and open source under the MIT licence.");
+        ui.label(egui::RichText::new(env!("CARGO_PKG_REPOSITORY")).weak());
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new("Third-party licences")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Icons: Fluent UI System Icons (MIT)");
+                ui.label(
+                    egui::RichText::new(include_str!(
+                        "../../assets/fonts/LICENSE-fluentui-system-icons.txt"
+                    ))
+                    .size(10.0),
+                );
+            });
         ui.add_space(8.0);
         if ui.button("Close").clicked() {
             ui.close();
