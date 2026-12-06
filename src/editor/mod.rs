@@ -4,14 +4,37 @@ mod render;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
-use eframe::egui::{self, Event, Id, Key, Modifiers, Rect, Vec2, ViewportCommand as VC};
+use crate::overlay::to_image_px;
+use crate::shot::{MonRect, PxRect};
+use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC};
 use image::RgbaImage;
-use ops::Doc;
+use ops::{Doc, HL_ALPHA, Op, ShapeKind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tool {
+    Pen,
+    Highlighter,
+    Eraser,
+    Shapes,
+}
+
+/// Colour and width (base-image px) of a tool. In memory only.
+struct Brush {
+    rgb: [u8; 3],
+    width: f32,
+}
+
 pub struct EditorState {
+    tool: Tool,
+    pen: Brush,
+    hl: Brush,
+    shape: Brush,
+    shape_kind: ShapeKind,
+    /// The stroke or shape being dragged; becomes an op on release.
+    draft: Option<Op>,
     doc: Doc,
     /// `render(&doc)` at `rendered_rev`; the only source of pixels (see `fresh`).
     rendered: RgbaImage,
@@ -85,6 +108,12 @@ fn flush_copy(auto: bool, hist: bool, rev: u64, copied: Option<(u64, bool)>, own
 impl EditorState {
     pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip) -> Self {
         let mut st = EditorState {
+            tool: Tool::Pen,
+            pen: Brush { rgb: [255, 0, 0], width: 4.0 },
+            hl: Brush { rgb: [255, 235, 0], width: 18.0 },
+            shape: Brush { rgb: [255, 0, 0], width: 4.0 },
+            shape_kind: ShapeKind::Rect,
+            draft: None,
             rendered: img.clone(),
             rendered_rev: Some(0),
             doc: Doc::new(img),
@@ -186,6 +215,84 @@ pub fn fit_window(ctx: &egui::Context, st: &mut EditorState) {
     st.target = Some(size);
 }
 
+/// Inverse of `to_image_px`: image px -> screen point, for the picture shown in `shown` (the part `area` of the base).
+fn to_screen(px: [f32; 2], shown: Rect, area: PxRect) -> Pos2 {
+    egui::pos2(
+        shown.min.x + (px[0] - area.x as f32) * shown.width() / area.w as f32,
+        shown.min.y + (px[1] - area.y as f32) * shown.height() / area.h as f32,
+    )
+}
+
+/// Drag input on the picture: pen and highlighter strokes, shapes, eraser. Ops are in base px.
+fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, shown: Rect, area: PxRect) {
+    let mon = MonRect { x: area.x, y: area.y, w: area.w, h: area.h };
+    let (bw, bh) = (st.doc.base.width() as f32, st.doc.base.height() as f32);
+    let to_px = |p: Pos2| {
+        let q = to_image_px(p, shown, &mon);
+        [q[0].clamp(0.0, bw), q[1].clamp(0.0, bh)]
+    };
+    // The drag threshold (6 pt) means a plain click never starts a stroke; the stroke starts where the press was.
+    let origin = || ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).map(to_px);
+    let pos = resp.interact_pointer_pos().map(to_px);
+    let rgba = |b: &Brush, a: u8| [b.rgb[0], b.rgb[1], b.rgb[2], a];
+    match st.tool {
+        Tool::Pen | Tool::Highlighter => {
+            let (brush, alpha) = if st.tool == Tool::Pen { (&st.pen, 255) } else { (&st.hl, HL_ALPHA) };
+            if resp.drag_started() && let Some(o) = origin() {
+                st.draft = Some(Op::Stroke { pts: vec![o], color: rgba(brush, alpha), width: brush.width });
+            }
+            if resp.dragged() && let (Some(Op::Stroke { pts, .. }), Some(p)) = (&mut st.draft, pos) {
+                ops::push_point(pts, p);
+            }
+        }
+        Tool::Shapes => {
+            if resp.drag_started() && let Some(o) = origin() {
+                let b = &st.shape;
+                st.draft = Some(Op::Shape { kind: st.shape_kind, a: o, b: o, color: rgba(b, 255), width: b.width });
+            }
+            if resp.dragged() && let (Some(Op::Shape { b, .. }), Some(p)) = (&mut st.draft, pos) {
+                *b = p;
+            }
+        }
+        Tool::Eraser => {
+            if (resp.drag_started() || resp.dragged() || resp.clicked()) && let Some(p) = pos {
+                let tol = 6.0 * area.w as f32 / shown.width(); // 6 pt in image px
+                if let Some(i) = st.doc.hit_test(p, tol) {
+                    st.doc.push(Op::Erase(i));
+                }
+            }
+        }
+    }
+    if resp.drag_stopped() && let Some(op) = st.draft.take() {
+        let keep = match &op {
+            Op::Shape { a, b, .. } => (a[0] - b[0]).hypot(a[1] - b[1]) >= 2.0,
+            _ => true,
+        };
+        if keep {
+            st.doc.push(op);
+        }
+    }
+}
+
+/// The in-progress draft, drawn with the egui painter from the same outlines hit-testing uses.
+fn paint_draft(painter: &egui::Painter, draft: &Op, shown: Rect, area: PxRect) {
+    let (Op::Stroke { color: c, width, .. } | Op::Shape { color: c, width, .. }) = draft else { return };
+    let col = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+    let w = width * shown.width() / area.w as f32;
+    for line in ops::outline(draft) {
+        let pts: Vec<Pos2> = line.iter().map(|p| to_screen(*p, shown, area)).collect();
+        match pts.as_slice() {
+            [] => {}
+            [p] => {
+                painter.circle_filled(*p, w / 2.0, col);
+            }
+            _ => {
+                painter.add(egui::Shape::line(pts, egui::Stroke::new(w, col)));
+            }
+        }
+    }
+}
+
 /// Pure save step: pick the format from the extension, refuse to overwrite a file we only named by appending ".png" (S8).
 fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
     let (fmt, path, appended) = export::format_for(chosen);
@@ -235,19 +342,67 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         (false, false)
     };
     let mut save = save_key;
+    let mut undo = false;
+    let mut redo = false;
+    if keys && st.draft.is_none() {
+        // Shift variant first: consume_key ignores extra Shift, so Ctrl+Z would also match Ctrl+Shift+Z.
+        let (r1, u, r2) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::Y),
+            )
+        });
+        (undo, redo) = (u, r1 || r2);
+    }
     egui::Panel::top("editor_bar").show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let before = st.tool;
+            for (t, label) in [(Tool::Pen, "Pen"), (Tool::Highlighter, "Highlighter"), (Tool::Eraser, "Eraser"), (Tool::Shapes, "Shapes")] {
+                ui.selectable_value(&mut st.tool, t, label);
+            }
+            if st.tool != before {
+                st.draft = None;
+            }
+            let brush = match st.tool {
+                Tool::Pen => Some(&mut st.pen),
+                Tool::Highlighter => Some(&mut st.hl),
+                Tool::Shapes => Some(&mut st.shape),
+                Tool::Eraser => None,
+            };
+            if let Some(b) = brush {
+                ui.color_edit_button_srgb(&mut b.rgb);
+                ui.add(egui::Slider::new(&mut b.width, 1.0..=40.0).suffix(" px"));
+            }
+            if st.tool == Tool::Shapes {
+                egui::ComboBox::from_id_salt("shape_kind").selected_text(format!("{:?}", st.shape_kind)).show_ui(ui, |ui| {
+                    for k in [ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Line, ShapeKind::Arrow] {
+                        ui.selectable_value(&mut st.shape_kind, k, format!("{k:?}"));
+                    }
+                });
+            }
+            ui.separator();
+            undo |= ui.add_enabled(st.doc.can_undo(), egui::Button::new("Undo")).clicked();
+            redo |= ui.add_enabled(st.doc.can_redo(), egui::Button::new("Redo")).clicked();
+            ui.separator();
+            save |= ui.button("Save").clicked();
             if ui.button("Copy").clicked() || copy_ev {
                 let img = st.flat(&ctx);
                 st.start_copy(clip, &img, cfg.clipboard_history);
             }
-            save |= ui.button("Save").clicked();
-            ui.label(&st.status);
         });
+    });
+    if undo {
+        st.doc.undo();
+    } else if redo {
+        st.doc.redo();
+    }
+    egui::Panel::bottom("editor_status").show(ui, |ui| {
+        ui.label(&st.status);
     });
     egui::CentralPanel::default().show(ui, |ui| {
         st.fresh(&ctx);
-        let Some(tex) = &st.tex else { return };
+        let Some(tex) = st.tex.clone() else { return };
         let ppp = ctx.pixels_per_point();
         let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
         let [cw, ch] = st.img_px().map(|v| v as f32);
@@ -256,7 +411,14 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         let avail = ui.available_rect_before_wrap();
         let nat = Vec2::new(cw, ch) / ppp;
         let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
-        ui.painter().image(tex.id(), Rect::from_center_size(avail.center(), nat * scale), uv, egui::Color32::WHITE);
+        let shown = Rect::from_center_size(avail.center(), nat * scale);
+        ui.painter().image(tex.id(), shown, uv, egui::Color32::WHITE);
+        let area = st.doc.crop().unwrap_or(PxRect { x: 0, y: 0, w: st.doc.base.width(), h: st.doc.base.height() });
+        let resp = ui.interact(shown, Id::unique(egui::IdSalt::new("snip_canvas")), Sense::drag());
+        canvas_input(st, ui, &resp, shown, area);
+        if let Some(d) = &st.draft {
+            paint_draft(&ui.painter_at(shown), d, shown, area);
+        }
     });
 
     if save && st.save_rx.is_none() {
@@ -465,6 +627,20 @@ mod tests {
         edit(&mut st);
         assert_eq!(st.flat(&ctx).dimensions(), (4, 4), "cropped");
         assert_eq!(st.img_px(), [4, 4]);
+    }
+
+    #[test]
+    fn to_screen_inverts_to_image_px_with_a_crop_offset() {
+        let area = PxRect { x: 30, y: 20, w: 200, h: 100 };
+        let mon = MonRect { x: area.x, y: area.y, w: area.w, h: area.h };
+        let shown = Rect::from_min_size(egui::pos2(50.0, 40.0), Vec2::new(100.0, 50.0)); // half size
+        for p in [egui::pos2(50.0, 40.0), egui::pos2(75.5, 61.25), egui::pos2(150.0, 90.0)] {
+            let px = to_image_px(p, shown, &mon);
+            let back = to_screen(px, shown, area);
+            assert!((back - p).length() < 1e-3, "{p:?} -> {px:?} -> {back:?}");
+        }
+        assert_eq!(to_image_px(egui::pos2(50.0, 40.0), shown, &mon), [30.0, 20.0]);
+        assert_eq!(to_screen([230.0, 120.0], shown, area), egui::pos2(150.0, 90.0));
     }
 
     #[test]
