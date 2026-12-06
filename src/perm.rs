@@ -443,6 +443,84 @@ pub fn card(
     choice
 }
 
+// ---- the window for a refused snip -----------------------------------------------------------------------------
+
+/// A snip was refused. Shows plain text, or the card in its own window. True = the user allowed it: snip again,
+/// in a new process (the caller). At most once by construction: after an Ok write the store says `yes`, so a second
+/// refusal reads back `yes` and `on_denied` gives plain text without Allow.
+pub fn after_denied() -> bool {
+    let m = read_marker();
+    let p = get();
+    match on_denied(m, crate::platform::flatpak(), p) {
+        Denied::Plain(text) => {
+            crate::report(text);
+            false
+        }
+        Denied::Card { .. } => match failure_window(p) {
+            Choice::Allowed => {
+                write_marker(Marker::Seen);
+                true
+            }
+            Choice::Never => {
+                write_marker(Marker::Never);
+                false
+            }
+            Choice::Later | Choice::Removed => {
+                if m == Marker::None {
+                    write_marker(Marker::Seen);
+                }
+                false
+            }
+        },
+    }
+}
+
+fn failure_window(p: Perm) -> Choice {
+    use std::{cell::Cell, rc::Rc};
+    let out = Rc::new(Cell::new(Choice::Later));
+    let (out2, mut st, mut installed) = (out.clone(), CardState::known(p), false);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("SnipFast")
+        .with_app_id(APP_ID)
+        .with_icon(crate::brand::window_icon())
+        .with_inner_size([CARD_W + 40.0, 420.0])
+        .with_resizable(false);
+    let res = eframe::run_ui_native(
+        "snipfast",
+        eframe::NativeOptions {
+            viewport,
+            ..Default::default()
+        },
+        move |ui, frame| {
+            let ctx = ui.ctx().clone();
+            if !std::mem::replace(&mut installed, true) {
+                ui::install(&ctx);
+            }
+            let pal = ui::pal(ui.visuals());
+            let backend = wayland_backend(frame);
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.flyout)
+                        .inner_margin(egui::Margin::same(20)),
+                )
+                .show(ui, |ui| {
+                    if let Some(c) = card(ui, pal, &mut st, true, backend) {
+                        out2.set(c);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        },
+    );
+    if let Err(e) = res {
+        eprintln!("snipfast: could not show the permission window: {e}");
+    }
+    out.get()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

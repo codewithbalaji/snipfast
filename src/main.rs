@@ -350,6 +350,19 @@ fn run_capture(args: Args) -> ExitCode {
             return ExitCode::from(EXIT_CANCELLED);
         }
         Err(platform::CaptureError::Denied) => {
+            #[cfg(target_os = "linux")]
+            if perm::after_denied() {
+                // A new process, so no second window system start in this one. The card is closing: keep it out of the shot.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let again = app::Spawn {
+                    args: switch_args(args.mode, args.ret),
+                    token: None,
+                };
+                if let Err(e) = spawn_self(again) {
+                    report(&e);
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             report(platform::DENIED);
             return ExitCode::from(EXIT_CAPTURE);
         }
