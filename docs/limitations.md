@@ -1,7 +1,7 @@
 # Known limits
 
 - **Windows:** coming soon. The tray and hotkey (`snipfast --daemon` exits with code 2), text recognition and video recording are not there yet. Capture runs before the window sets its DPI awareness, so at display scales other than 100% the screenshot and the window rectangles may disagree.
-- **Recording is being redesigned.** Sound (microphone and system sound) is being built and is not in the recording window yet. X11 recording was only checked as pipeline text. See [recording](recording.md).
+- **The recording bar is new.** Sound (microphone and system sound) is switched on in the bar but recording from real hardware is not checked yet, and the bar's behaviour on GNOME (staying above other windows, XWayland) is not checked by the developer; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. See [recording](recording.md).
 - **One default microphone.** The audio work uses the default PulseAudio/PipeWire input and the default output monitor. There is no device picker.
 - **Text recognition** is English only and needs the system `tesseract`. See [ocr](ocr.md).
 - **Not verified:** X11 with two monitors (Xephyr cannot make two RandR CRTCs), mixed scale factors, KDE, wlroots, and the Windows runtime. Autostart (log out and in) is not verified either.

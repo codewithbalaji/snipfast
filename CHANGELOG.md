@@ -4,6 +4,22 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+
+- **Recording window is now a small floating bar** instead of the large empty window. It sits next to the area (above, below or inside its edge), is undecorated, rounded and always on top, and sizes itself to its content. Before Start it shows Start, the area size, microphone and system-sound buttons and close; while recording it shows Stop, a blinking dot, the time and the sound state, and can shrink to a small pill (dot, time, Stop) that expands on a click. You can drag it. After Stop it shows the saved name or the error. A whole-screen recording starts as the small pill in the corner and says the bar is in the video.
+- A dashed border marks the recorded area from outside (click-through, not in the video).
+- The video window runs as an X11 client (XWayland on a Wayland session) so the bar can be placed and stay on top; without `DISPLAY` video says it needs XWayland.
+- The save dialog opens when you press Start and its title says whether the microphone and system sound are on.
+
+### Added
+
+- **Sound in the bar:** microphone and system-sound buttons (off every time, locked while recording) wired into the recorder's AAC branches. Checked: the recorder is started with the matching `pulsesrc` branches and fails cleanly when no sound server is reachable. Not checked: real microphone or system-output audio on hardware.
+
+### Known gaps
+
+- Staying on top of other windows, the border and XWayland behaviour on GNOME are not checked by the developer yet (checked on X11 in Xephyr with Openbox). The bar's tooltips are drawn inside its small window and overlap the bar.
+- No "Open folder" button after saving.
+
 ## [0.1.0] - 2026-12-06
 
 First public release.
