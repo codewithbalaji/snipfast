@@ -3,6 +3,7 @@ mod clip;
 mod config;
 mod editor;
 mod export;
+mod home;
 mod overlay;
 mod platform;
 mod shot;
@@ -18,7 +19,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snip [--capture] [--mode rect|free|full] [--delay 0..30]\n       snip --help | --version";
+const USAGE: &str = "usage: snip [--mode rect|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|free|full] [--delay 0..30]\n       snip --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -38,25 +39,30 @@ impl Mode {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Args {
     pub mode: Mode,
     pub delay: u32,
+    /// `--return`: Esc in the overlay brings the main window back (set by the main window's own child).
+    pub ret: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
+    Home(Args),
     Capture(Args),
     Help,
     Version,
 }
 
-/// Hand-parsed. No args or `--capture` -> Capture(Rect, 0).
+/// Hand-parsed. `--capture` -> Capture, otherwise the main window (Home). `--return` needs `--capture`, in either order.
 pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String> {
-    let mut a = Args { mode: Mode::Rect, delay: 0 };
+    let mut a = Args { mode: Mode::Rect, delay: 0, ret: false };
+    let mut capture = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--capture" => {}
+            "--capture" => capture = true,
+            "--return" => a.ret = true,
             "--help" | "-h" => return Ok(Cmd::Help),
             "--version" | "-V" => return Ok(Cmd::Version),
             "--mode" => {
@@ -79,7 +85,56 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
             _ => return Err(format!("unknown argument '{arg}'")),
         }
     }
-    Ok(Cmd::Capture(a))
+    match (capture, a.ret) {
+        (false, true) => Err("--return requires --capture".into()),
+        (false, false) => Ok(Cmd::Home(a)),
+        (true, _) => Ok(Cmd::Capture(a)),
+    }
+}
+
+/// Args for the child process. Only fixed strings and digits (never a shell, S12).
+pub fn child_args(capture: bool, mode: Mode, delay: u32) -> Vec<String> {
+    let (mode, delay) = (mode.as_str().to_string(), delay.to_string());
+    if capture {
+        ["--capture", "--mode", &mode, "--delay", &delay, "--return"].map(String::from).to_vec()
+    } else {
+        ["--mode", &mode, "--delay", &delay].map(String::from).to_vec()
+    }
+}
+
+/// What to do with both token variables in a child: `Some` = set, `None` = remove (so a stale one is never inherited).
+pub fn child_env(token: Option<&str>) -> [(&'static str, Option<String>); 2] {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].map(|k| (k, token.map(String::from)))
+}
+
+/// Start `snip <args>` as a detached child. Error text has the io error and the exe path only, never the token.
+fn spawn_self(s: app::Spawn) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("could not find the snip binary: {e}"))?;
+    if !exe.is_file() {
+        return Err(format!("the snip binary is gone: {}", exe.display())); // e.g. replaced while running ("(deleted)")
+    }
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&s.args);
+    for (k, v) in child_env(s.token.as_deref()) {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait(); // reaps the child while this process lingers for the clipboard
+    });
+    Ok(())
+}
+
+/// Run the pending spawn, if any. On failure: stderr and an error window; true if it failed.
+fn run_spawn(spawn: Option<app::Spawn>) -> bool {
+    let Some(s) = spawn else { return false };
+    let Err(e) = spawn_self(s) else { return false };
+    eprintln!("snip: {e}");
+    show_error(&format!("Could not start the snip. {e}"));
+    true
 }
 
 /// Tiny window with the message and OK. If it cannot open, only stderr gets the reason.
@@ -103,12 +158,24 @@ fn show_error(msg: &str) {
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
 fn run_capture(args: Args) -> ExitCode {
     let cfg = config::load();
+    if args.ret {
+        // The main window that started us is still closing: keep it and its animation out of the shot.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     if args.delay > 0 {
         std::thread::sleep(std::time::Duration::from_secs(args.delay.into()));
     }
     let shot = match platform::capture_desktop() {
         Ok(s) => s,
-        Err(platform::CaptureError::Cancelled) => return ExitCode::from(EXIT_CANCELLED),
+        Err(platform::CaptureError::Cancelled) => {
+            if args.ret {
+                // No window to ask for a token; a failed respawn only reaches stderr.
+                if let Err(e) = spawn_self(app::Spawn { args: child_args(false, args.mode, args.delay), token: None }) {
+                    eprintln!("snip: {e}");
+                }
+            }
+            return ExitCode::from(EXIT_CANCELLED);
+        }
         Err(platform::CaptureError::Failed(msg)) => {
             eprintln!("snip: {msg}");
             if !std::io::stderr().is_terminal() {
@@ -128,7 +195,7 @@ fn run_capture(args: Args) -> ExitCode {
 
     // Outside run_native, so a Linux copy keeps being served after the window and App are gone (R1).
     let mut clip = clip::Clip::default();
-    let mut out = app::Outcome { exit: EXIT_CANCELLED };
+    let mut out = app::Outcome { exit: EXIT_CANCELLED, spawn: None };
     let (app, viewport) = if args.mode == Mode::Full {
         let Some(img) = shot::cut(&shot, &mon, &shot::Selection::Full) else {
             eprintln!("snip: capture returned an empty monitor area");
@@ -151,9 +218,30 @@ fn run_capture(args: Args) -> ExitCode {
     if let Err(e) = &res {
         eprintln!("snip: could not start the window: {e}"); // before the linger, which can block for a long time
     }
+    if res.is_ok() {
+        run_spawn(out.spawn.take()); // before the linger, which can block for a long time; the editor still exits 0 if it failed
+    }
     clip.wait_exit(cfg.clipboard_linger_max_mins);
     if res.is_err() {
         return ExitCode::from(EXIT_UI);
+    }
+    ExitCode::from(out.exit)
+}
+
+/// The main window (screen-1): New starts `snip --capture ... --return` and this process ends.
+fn run_home(args: Args) -> ExitCode {
+    let cfg = config::load();
+    let mut clip = clip::Clip::default();
+    let mut out = app::Outcome { exit: EXIT_DONE, spawn: None };
+    let app = app::App::home(args.mode, args.delay, &cfg, &mut out, &mut clip);
+    let viewport = egui::ViewportBuilder::default().with_title("Snip").with_inner_size([640.0, 400.0]);
+    let res = eframe::run_native("snip", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(|_cc| Ok(Box::new(app))));
+    if let Err(e) = &res {
+        eprintln!("snip: could not start the window: {e}");
+        return ExitCode::from(EXIT_UI);
+    }
+    if run_spawn(out.spawn.take()) {
+        return ExitCode::from(EXIT_CAPTURE);
     }
     ExitCode::from(out.exit)
 }
@@ -172,6 +260,7 @@ fn main() -> ExitCode {
             println!("snip {}", env!("CARGO_PKG_VERSION"));
             ExitCode::from(EXIT_DONE)
         }
+        Ok(Cmd::Home(args)) => run_home(args),
         Ok(Cmd::Capture(args)) => run_capture(args),
     }
 }
@@ -184,20 +273,64 @@ mod args_tests {
         parse_args(s.split_whitespace().map(String::from))
     }
     fn cap(mode: Mode, delay: u32) -> Result<Cmd, String> {
-        Ok(Cmd::Capture(Args { mode, delay }))
+        Ok(Cmd::Capture(Args { mode, delay, ret: false }))
+    }
+    fn home(mode: Mode, delay: u32) -> Result<Cmd, String> {
+        Ok(Cmd::Home(Args { mode, delay, ret: false }))
     }
 
     #[test]
     fn args_defaults() {
-        assert_eq!(p(""), cap(Mode::Rect, 0));
+        assert_eq!(p(""), home(Mode::Rect, 0));
         assert_eq!(p("--capture"), cap(Mode::Rect, 0));
     }
 
     #[test]
     fn args_mode_and_delay() {
-        assert_eq!(p("--mode free"), cap(Mode::Free, 0));
+        assert_eq!(p("--mode free"), home(Mode::Free, 0));
+        assert_eq!(p("--mode free --delay 5"), home(Mode::Free, 5));
         assert_eq!(p("--capture --mode full --delay 30"), cap(Mode::Full, 30));
-        assert_eq!(p("--delay 0"), cap(Mode::Rect, 0));
+        assert_eq!(p("--capture --delay 0"), cap(Mode::Rect, 0));
+    }
+
+    #[test]
+    fn args_return_needs_capture_in_either_order() {
+        let ret = Ok(Cmd::Capture(Args { mode: Mode::Rect, delay: 0, ret: true }));
+        assert_eq!(p("--capture --return"), ret);
+        assert_eq!(p("--return --capture"), ret);
+        assert!(p("--return").is_err());
+        assert!(p("--return --mode free").is_err());
+    }
+
+    #[test]
+    fn child_args_round_trip_through_parse_args() {
+        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+            for d in [0, 3, 5, 10, 30] {
+                let ret = Ok(Cmd::Capture(Args { mode: m, delay: d, ret: true }));
+                assert_eq!(parse_args(child_args(true, m, d).into_iter()), ret);
+                assert_eq!(parse_args(child_args(false, m, d).into_iter()), home(m, d));
+            }
+        }
+    }
+
+    #[test]
+    fn child_args_are_only_fixed_words_and_digits() {
+        let ok = ["--capture", "--return", "--mode", "--delay", "rect", "free", "full"];
+        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+            for a in child_args(true, m, 7).into_iter().chain(child_args(false, m, 7)) {
+                assert!(ok.contains(&a.as_str()) || a == "7", "{a}");
+            }
+        }
+    }
+
+    #[test]
+    fn child_env_removes_or_sets_both_variables() {
+        let none = child_env(None);
+        assert!(none.iter().all(|(_, v)| v.is_none()));
+        let set = child_env(Some("t0k"));
+        assert!(set.iter().all(|(_, v)| v.as_deref() == Some("t0k")));
+        let names: Vec<_> = set.iter().map(|(k, _)| *k).collect();
+        assert_eq!(names, ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]);
     }
 
     #[test]
@@ -219,7 +352,7 @@ mod args_tests {
     #[test]
     fn args_mode_as_str_roundtrip() {
         for m in [Mode::Rect, Mode::Free, Mode::Full] {
-            assert_eq!(p(&format!("--mode {}", m.as_str())), cap(m, 0));
+            assert_eq!(p(&format!("--mode {}", m.as_str())), home(m, 0));
         }
     }
 

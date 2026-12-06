@@ -1,0 +1,55 @@
+//! The main window (screen-1): New, a mode dropdown and a delay dropdown. Also the New controls the editor reuses.
+use crate::Mode;
+use eframe::egui::{self, Key, Modifiers};
+
+pub struct HomeState {
+    pub mode: Mode,
+    pub delay: u32,
+}
+
+const DELAYS: [u32; 4] = [0, 3, 5, 10];
+
+pub fn mode_label(m: Mode) -> &'static str {
+    match m {
+        Mode::Rect => "Rectangle",
+        Mode::Free => "Freeform",
+        Mode::Full => "Full screen",
+    }
+}
+
+pub fn delay_label(d: u32) -> String {
+    if d == 0 { "No delay".into() } else { format!("{d} s") }
+}
+
+/// `+ New` and the two dropdowns. True when New was pressed.
+pub fn new_controls(ui: &mut egui::Ui, mode: &mut Mode, delay: &mut u32) -> bool {
+    let new = ui.button("+ New").clicked();
+    egui::ComboBox::from_id_salt("snip_mode").selected_text(mode_label(*mode)).show_ui(ui, |ui| {
+        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+            ui.selectable_value(mode, m, mode_label(m));
+        }
+    });
+    egui::ComboBox::from_id_salt("snip_delay").selected_text(delay_label(*delay)).show_ui(ui, |ui| {
+        for d in DELAYS {
+            ui.selectable_value(delay, d, delay_label(d));
+        }
+    });
+    new
+}
+
+/// Draws the window. True = start a new snip (button or Ctrl+N; shortcuts are off while a widget wants the keyboard
+/// or a handoff is pending).
+pub fn ui(st: &mut HomeState, ui: &mut egui::Ui, handing_off: bool) -> bool {
+    let ctx = ui.ctx().clone();
+    let mut new = false;
+    egui::Panel::top("home_bar").show(ui, |ui| {
+        ui.horizontal(|ui| new = new_controls(ui, &mut st.mode, &mut st.delay));
+    });
+    egui::CentralPanel::default().show(ui, |ui| {
+        ui.centered_and_justified(|ui| ui.label("Press New to start a snip"));
+    });
+    if !handing_off && !ctx.egui_wants_keyboard_input() {
+        new |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
+    }
+    new
+}

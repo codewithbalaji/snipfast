@@ -3,13 +3,35 @@ use crate::Mode;
 use crate::clip::Clip;
 use crate::config::Config;
 use crate::editor::{self, EditorState};
+use crate::home::{self, HomeState};
 use crate::overlay::{self, OverlayResult, OverlayState};
 use crate::shot::{MonRect, Shot, cut};
 use eframe::egui::{self, ViewportCommand as VC};
+use std::time::{Duration, Instant};
 
 /// Exit code the process ends with. Starts at 1 (cancel) and becomes 0 once the editor is reached (R2).
+/// `spawn`: a new snip to start after the window is gone (`main` runs it, before the clipboard linger).
 pub struct Outcome {
     pub exit: u8,
+    pub spawn: Option<Spawn>,
+}
+
+/// No `Debug` derive on purpose: `token` is an activation token and must never reach a log (sentinel 3).
+pub struct Spawn {
+    pub args: Vec<String>,
+    pub token: Option<String>,
+}
+
+/// New was pressed: ask the compositor for an activation token, wait for it (briefly), then close and let `main` spawn.
+struct Handoff {
+    args: Vec<String>,
+    token: Option<String>,
+    since: Instant,
+}
+
+/// Token arrived, or 500 ms passed without one, or the platform has no token at all.
+fn handoff_ready(got_token: bool, waited: Duration, linux: bool) -> bool {
+    got_token || waited > Duration::from_millis(500) || !linux
 }
 
 pub struct App<'a> {
@@ -17,9 +39,11 @@ pub struct App<'a> {
     cfg: &'a Config,
     out: &'a mut Outcome,
     clip: &'a mut Clip,
+    handoff: Option<Handoff>,
 }
 
 enum Stage {
+    Home(HomeState),
     // The Shot lives only here, so it is freed when the editor takes over.
     Overlay { st: OverlayState, shot: Shot },
     Editor(EditorState),
@@ -27,13 +51,24 @@ enum Stage {
 
 impl<'a> App<'a> {
     pub fn overlay(shot: Shot, mon: MonRect, mode: Mode, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
-        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out, clip }
+        App { stage: Stage::Overlay { st: OverlayState::new(mon, mode), shot }, cfg, out, clip, handoff: None }
+    }
+
+    /// `snip` with no `--capture`: the main window.
+    pub fn home(mode: Mode, delay: u32, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+        out.exit = 0;
+        App { stage: Stage::Home(HomeState { mode, delay }), cfg, out, clip, handoff: None }
+    }
+
+    fn start_handoff(&mut self, frame: &eframe::Frame, args: Vec<String>) {
+        frame.request_activation_token();
+        self.handoff = Some(Handoff { args, token: None, since: Instant::now() });
     }
 
     /// `--mode full`: no overlay, the editor opens directly (R7).
     pub fn editor(img: image::RgbaImage, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         out.exit = 0;
-        App { stage: Stage::Editor(EditorState::new(img, cfg, clip)), cfg, out, clip }
+        App { stage: Stage::Editor(EditorState::new(img, cfg, clip)), cfg, out, clip, handoff: None }
     }
 }
 
@@ -53,19 +88,38 @@ fn morph_to_editor(ctx: &egui::Context, st: &mut EditorState) {
 }
 
 impl eframe::App for App<'_> {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let mut start = None;
+        if let Some(h) = &mut self.handoff {
+            // Pending handoff: nothing the user does counts any more; close as soon as the token (or the deadline) is in.
+            ui.disable();
+            h.token = h.token.take().or_else(|| frame.take_activation_token());
+            if self.out.spawn.is_none() && handoff_ready(h.token.is_some(), h.since.elapsed(), cfg!(target_os = "linux")) {
+                self.out.spawn = Some(Spawn { args: std::mem::take(&mut h.args), token: h.token.take() });
+                ctx.send_viewport_cmd(VC::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        let handing_off = self.handoff.is_some();
         let next = match &mut self.stage {
+            Stage::Home(st) => {
+                if home::ui(st, ui, handing_off) && !handing_off {
+                    start = Some(crate::child_args(true, st.mode, st.delay));
+                }
+                None
+            }
             Stage::Editor(st) => {
                 editor::ui(st, ui, self.clip, self.cfg);
                 None
             }
             Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
-                OverlayResult::None => None,
-                OverlayResult::Cancel => {
+                OverlayResult::Cancel if !handing_off => {
                     ctx.send_viewport_cmd(VC::Close); // out.exit stays 1
                     None
                 }
+                OverlayResult::None | OverlayResult::Cancel | OverlayResult::Done(_) if handing_off => None,
+                OverlayResult::None | OverlayResult::Cancel => None,
                 OverlayResult::Done(sel) => {
                     let img = cut(shot, &st.mon(), &sel);
                     if img.is_none() {
@@ -75,7 +129,10 @@ impl eframe::App for App<'_> {
                 }
             },
         };
-        if let Some(img) = next {
+        if let Some(args) = start {
+            self.start_handoff(frame, args);
+        }
+        if let Some(img) = next.filter(|_| !handing_off) {
             eprintln!("{}", selection_line(img.width(), img.height(), ctx.pixels_per_point()));
             self.out.exit = 0;
             let mut st = EditorState::new(img, self.cfg, self.clip);
@@ -88,6 +145,16 @@ impl eframe::App for App<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_ready_truth_table() {
+        let ms = Duration::from_millis;
+        assert!(handoff_ready(true, ms(0), true), "token in");
+        assert!(!handoff_ready(false, ms(100), true), "still waiting");
+        assert!(!handoff_ready(false, ms(500), true), "exactly 500 ms is not past the deadline");
+        assert!(handoff_ready(false, ms(501), true), "deadline passed");
+        assert!(handoff_ready(false, ms(0), false), "no token off Linux, no wait");
+    }
 
     #[test]
     fn selection_line_converts_px_to_pt() {
