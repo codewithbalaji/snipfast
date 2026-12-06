@@ -1,4 +1,4 @@
-//! M1 editor: a preview of the snip with Copy, Save and a discard prompt.
+//! The editor: annotate the snip (pen, highlighter, eraser, shapes, crop), then Copy, Save or close with a discard prompt.
 mod ops;
 mod render;
 use crate::clip::Clip;
@@ -157,8 +157,9 @@ impl EditorState {
         };
         if cfg.auto_copy {
             // First auto-copy (M1): the unedited base, with the user's history setting. `rendered` is the base at rev 0.
-            let first = render::flatten(&st.doc, &st.rendered);
+            let first = std::mem::take(&mut st.rendered); // no clone; put back right after
             st.start_copy(clip, &first, cfg.clipboard_history);
+            st.rendered = first;
         }
         st
     }
@@ -257,12 +258,13 @@ fn to_screen(px: [f32; 2], shown: Rect, area: PxRect) -> Pos2 {
 /// Drag input on the picture: pen and highlighter strokes, shapes, eraser. Ops are in base px.
 fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, shown: Rect, area: PxRect) {
     let mon = MonRect { x: area.x, y: area.y, w: area.w, h: area.h };
-    let (bw, bh) = (st.doc.base.width() as f32, st.doc.base.height() as f32);
+    // Clamped to the visible part, so ink and the eraser never reach the hidden rest of the base.
     let to_px = |p: Pos2| {
         let q = to_image_px(p, shown, &mon);
-        [q[0].clamp(0.0, bw), q[1].clamp(0.0, bh)]
+        [q[0].clamp(area.x as f32, (area.x + area.w) as f32), q[1].clamp(area.y as f32, (area.y + area.h) as f32)]
     };
-    // The drag threshold (6 pt) means a plain click never starts a stroke; the stroke starts where the press was.
+    // A drag-only widget starts dragging on press (no 6 pt threshold), so a plain click draws a dot, like Windows.
+    // The stroke starts where the press was.
     let origin = || ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).map(to_px);
     let pos = resp.interact_pointer_pos().map(to_px);
     let rgba = |b: &Brush, a: u8| [b.rgb[0], b.rgb[1], b.rgb[2], a];
@@ -292,7 +294,7 @@ fn canvas_input(st: &mut EditorState, ui: &egui::Ui, resp: &egui::Response, show
             }
         }
         Tool::Eraser => {
-            if (resp.drag_started() || resp.dragged() || resp.clicked()) && let Some(p) = pos {
+            if (resp.drag_started() || resp.dragged()) && let Some(p) = pos {
                 let tol = 6.0 * area.w as f32 / shown.width(); // 6 pt in image px
                 if let Some(i) = st.doc.hit_test(p, tol) {
                     st.doc.push(Op::Erase(i));
@@ -367,10 +369,11 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         st.copied = None; // the serving thread failed, so the snip is not on the clipboard
         st.status = e;
     }
-    if idle_copy_due(cfg.auto_copy, clip.owns(), st.copy_tried_rev, st.doc.rev, st.doc.changed.elapsed()) {
+    let owns = clip.owns();
+    if idle_copy_due(cfg.auto_copy, owns, st.copy_tried_rev, st.doc.rev, st.doc.changed.elapsed()) {
         let img = st.flat(&ctx);
         st.start_copy(clip, &img, false); // idle copies never ask to be kept in clipboard history
-    } else if cfg.auto_copy && st.copy_tried_rev != Some(st.doc.rev) {
+    } else if cfg.auto_copy && owns && st.copy_tried_rev != Some(st.doc.rev) {
         ctx.request_repaint_after(Duration::from_millis(250)); // wake up for the idle re-copy
     }
     if st.target.is_none() {
@@ -501,7 +504,7 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
         let shown = Rect::from_center_size(avail.center(), nat * scale);
         ui.painter().image(tex.id(), shown, uv, egui::Color32::WHITE);
-        let resp = ui.interact(shown, Id::unique(egui::IdSalt::new("snip_canvas")), Sense::drag());
+        let resp = ui.interact(shown, Id::unique("snip_canvas"), Sense::drag());
         canvas_input(st, ui, &resp, shown, area);
         if let Some(d) = &st.draft {
             paint_draft(&ui.painter_at(shown), d, shown, area);
@@ -545,7 +548,7 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
             CloseAction::Allow => {}
             CloseAction::Prompt => {
                 ctx.send_viewport_cmd(VC::CancelClose);
-                st.confirm_close = true;
+                (st.confirm_close, st.new_after_discard) = (true, false); // the X, not New, raised this prompt
             }
             CloseAction::Block => {
                 ctx.send_viewport_cmd(VC::CancelClose);
@@ -554,7 +557,7 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         }
     }
     if st.confirm_close {
-        let r = egui::Modal::new(Id::unique(egui::IdSalt::new("discard"))).show(&ctx, |ui| {
+        let r = egui::Modal::new(Id::unique("discard")).show(&ctx, |ui| {
             ui.heading("Discard this snip?");
             ui.label("It was not copied or saved.");
             ui.horizontal(|ui| {
@@ -705,6 +708,43 @@ mod tests {
         let hist = flush_copy(true, true, st.doc.rev, st.copied, true).expect("the new rev is owed a copy");
         st.copied = Some((st.doc.rev, hist)); // what start_copy records (no real clipboard in tests)
         assert_eq!(close_action(&st, false), CloseAction::Allow);
+    }
+
+    /// One headless frame of `ui` (auto_copy off: the clipboard is never touched). Never inject `Event::Copy` here.
+    fn frame(st: &mut EditorState, events: Vec<Event>, close: bool, handing_off: bool) {
+        let ctx = egui::Context::default();
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        if close {
+            let info = egui::ViewportInfo { events: vec![egui::ViewportEvent::Close], ..Default::default() };
+            raw.viewports.insert(egui::ViewportId::ROOT, info);
+        }
+        let (mut clip, cfg) = (Clip::default(), cfg(false));
+        let out = ctx.run_ui(raw, |u| {
+            ui(st, u, &mut clip, &cfg, handing_off);
+        });
+        out.drop_without_applying_deltas();
+    }
+    fn ctrl_z() -> Vec<Event> {
+        vec![Event::Key { key: Key::Z, physical_key: Some(Key::Z), pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]
+    }
+
+    #[test]
+    fn shortcuts_are_ignored_while_handing_off() {
+        let mut st = state();
+        edit(&mut st);
+        let rev = st.doc.rev;
+        frame(&mut st, ctrl_z(), false, true);
+        assert_eq!(st.doc.rev, rev, "Ctrl+Z during a handoff changes nothing");
+        frame(&mut st, ctrl_z(), false, false);
+        assert_ne!(st.doc.rev, rev, "the same key outside a handoff does undo");
+    }
+
+    #[test]
+    fn closing_while_the_new_prompt_is_open_makes_discard_a_close() {
+        let mut st = state();
+        (st.confirm_close, st.new_after_discard) = (true, true); // the prompt from + New
+        frame(&mut st, vec![], true, false);
+        assert!(st.confirm_close && !st.new_after_discard, "Discard now closes the window, it does not start a snip");
     }
 
     #[test]
