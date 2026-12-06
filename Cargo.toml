@@ -7,6 +7,7 @@ rust-version = "1.95"
 description = "Small, private screenshot tool: capture, annotate, copy text with OCR, and record your screen. No network code."
 license = "MIT"
 repository = "https://github.com/codewithbalaji/snipfast"
+homepage = "https://codewithbalaji.github.io/snipfast/"
 readme = "README.md"
 keywords = ["screenshot", "snipping-tool", "wayland", "ocr", "screen-recorder"]
 categories = ["multimedia::images", "multimedia::video"]

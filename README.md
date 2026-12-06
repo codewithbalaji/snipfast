@@ -6,6 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/codewithbalaji/snipfast/releases"><strong>Download</strong></a> ·
+  <a href="https://codewithbalaji.github.io/snipfast/">Website</a> ·
   <a href="#install">Getting started</a> ·
   <a href="docs/guide.md">User guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
