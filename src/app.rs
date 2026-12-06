@@ -61,7 +61,7 @@ impl<'a> App<'a> {
     ) -> Self {
         App {
             stage: Stage::Overlay {
-                st: OverlayState::new(shot.monitors.clone(), args.mode),
+                st: OverlayState::new(shot.monitors.clone(), args.mode, crate::window_allowed(cfg)),
                 shot,
             },
             cfg,
@@ -130,7 +130,11 @@ fn selection_line(w: u32, h: u32, ppp: f32) -> String {
 enum Act {
     None,
     Close,
-    Handoff(Vec<String>),
+    /// `done`: this handoff finishes the snip as far as exit codes go (exit 0), the Wayland window picker.
+    Handoff {
+        args: Vec<String>,
+        done: bool,
+    },
     Cut {
         sel: Selection,
         mon: MonRect,
@@ -144,7 +148,14 @@ fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32)
     match r {
         _ if handing_off => Act::None,
         OverlayResult::None => Act::None,
-        OverlayResult::Cancel if ret => Act::Handoff(crate::child_args(false, mode, delay)),
+        OverlayResult::WindowPortal => Act::Handoff {
+            args: crate::child_args(true, Mode::Window, 0),
+            done: true,
+        },
+        OverlayResult::Cancel if ret => Act::Handoff {
+            args: crate::child_args(false, mode, delay),
+            done: false,
+        },
         OverlayResult::Cancel => Act::Close,
         OverlayResult::Done { sel, mon, ppp } => Act::Cut { sel, mon, ppp },
     }
@@ -192,8 +203,8 @@ impl eframe::App for App<'_> {
         let args = self.args;
         let next = match &mut self.stage {
             Stage::Home(st) => {
-                if home::ui(st, ui, handing_off) {
-                    start = Some(crate::child_args(true, st.mode, st.delay));
+                if home::ui(st, ui, handing_off, crate::window_allowed(self.cfg)) {
+                    start = Some((crate::child_args(true, st.mode, st.delay), false));
                 }
                 None
             }
@@ -201,7 +212,7 @@ impl eframe::App for App<'_> {
                 if editor::ui(st, ui, self.clip, self.cfg, handing_off) == EditorAction::New
                     && !handing_off
                 {
-                    start = Some(crate::child_args(true, st.mode, st.delay));
+                    start = Some((crate::child_args(true, st.mode, st.delay), false));
                 }
                 None
             }
@@ -230,8 +241,8 @@ impl eframe::App for App<'_> {
                         ctx.send_viewport_cmd(VC::Close);
                         None
                     }
-                    Act::Handoff(a) => {
-                        start = Some(a);
+                    Act::Handoff { args, done } => {
+                        start = Some((args, done));
                         None
                     }
                     Act::Cut { sel, mon, ppp } => {
@@ -252,7 +263,10 @@ impl eframe::App for App<'_> {
                 }
             }
         };
-        if let Some(args) = start {
+        if let Some((args, done)) = start {
+            if done {
+                self.out.exit = 0; // the picker child finishes the snip; a failed spawn still exits 0
+            }
             self.start_handoff(frame, args);
         }
         if let Some((img, mode, ppp)) = next {
@@ -321,14 +335,26 @@ mod tests {
         }
         assert!(matches!(r(OverlayResult::None, false, true), Act::None));
         assert!(matches!(r(OverlayResult::Cancel, false, false), Act::Close));
-        let Act::Handoff(a) = r(OverlayResult::Cancel, false, true) else {
+        let Act::Handoff { args, done: d } = r(OverlayResult::Cancel, false, true) else {
             panic!("no handoff")
         };
         assert_eq!(
-            a,
+            args,
             crate::child_args(false, Mode::Free, 3),
             "main window, toolbar mode"
         );
+        assert!(!d, "exit stays 1");
+        for ret in [false, true] {
+            let Act::Handoff { args, done: d } = r(OverlayResult::WindowPortal, false, ret) else {
+                panic!("no handoff")
+            };
+            assert_eq!(args, crate::child_args(true, Mode::Window, 0));
+            assert!(d, "exit 0");
+            assert!(matches!(
+                r(OverlayResult::WindowPortal, true, ret),
+                Act::None
+            ));
+        }
         assert!(matches!(r(done(), false, false), Act::Cut { .. }));
         assert!(matches!(r(done(), false, true), Act::Cut { .. }));
     }

@@ -21,18 +21,20 @@ pub fn wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
-pub fn capture_desktop() -> Result<Shot, CaptureError> {
+/// `window`: the caller wants a window snip. Only Wayland acts on it (GNOME picks the window in its own UI).
+pub fn capture_desktop(window: bool) -> Result<Shot, CaptureError> {
     #[cfg(target_os = "linux")]
     {
         // On Wayland, x11rb would only see XWayland and return a black image.
         if wayland() {
-            wayland::capture()
+            wayland::capture(window)
         } else {
             x11::capture()
         }
     }
     #[cfg(windows)]
     {
+        let _ = window;
         windows::capture()
     }
 }

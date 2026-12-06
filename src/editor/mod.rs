@@ -548,7 +548,8 @@ pub fn ui(
     egui::Panel::top("editor_bar").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(can_new, |ui| {
-                new |= home::new_controls(ui, &mut st.mode, &mut st.delay)
+                new |=
+                    home::new_controls(ui, &mut st.mode, &mut st.delay, crate::window_allowed(cfg))
             });
             ui.separator();
             let before = st.tool;

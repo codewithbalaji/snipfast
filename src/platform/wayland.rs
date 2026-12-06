@@ -11,11 +11,17 @@ use std::time::{Duration, SystemTime};
 const NO_PORTAL: &str = "xdg-desktop-portal with a Screenshot backend is required \
 (GNOME: xdg-desktop-portal-gnome, KDE: xdg-desktop-portal-kde).";
 
-pub fn capture() -> Result<Shot, CaptureError> {
+/// `interactive`: GNOME's own screenshot UI picks the area or window; the Shot is then just that image.
+pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     let started = SystemTime::now();
-    let resp = pollster::block_on(Screenshot::request().interactive(false).modal(false).send())
-        .and_then(|r| r.response())
-        .map_err(map_error)?;
+    let resp = pollster::block_on(
+        Screenshot::request()
+            .interactive(interactive)
+            .modal(false)
+            .send(),
+    )
+    .and_then(|r| r.response())
+    .map_err(map_error)?;
     let path = file_uri_to_path(resp.uri().as_str()).ok_or_else(|| {
         CaptureError::Failed("The desktop portal returned a non-file screenshot location.".into())
     })?;

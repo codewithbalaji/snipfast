@@ -19,11 +19,12 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snip [--mode rect|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|free|full] [--delay 0..30]\n       snip --help | --version";
+const USAGE: &str = "usage: snip [--mode rect|window|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full] [--delay 0..30]\n       snip --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Rect,
+    Window,
     Free,
     Full,
 }
@@ -33,6 +34,7 @@ impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Rect => "rect",
+            Mode::Window => "window",
             Mode::Free => "free",
             Mode::Full => "full",
         }
@@ -72,12 +74,17 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
             "--mode" => {
                 let v = args
                     .next()
-                    .ok_or("--mode needs a value (rect, free or full)")?;
+                    .ok_or("--mode needs a value (rect, window, free or full)")?;
                 a.mode = match v.as_str() {
                     "rect" => Mode::Rect,
+                    "window" => Mode::Window,
                     "free" => Mode::Free,
                     "full" => Mode::Full,
-                    _ => return Err(format!("bad mode '{v}' (expected rect, free or full)")),
+                    _ => {
+                        return Err(format!(
+                            "bad mode '{v}' (expected rect, window, free or full)"
+                        ));
+                    }
                 };
             }
             "--delay" => {
@@ -97,6 +104,18 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
         (true, _) => Ok(Cmd::Capture(a)),
     }
 }
+
+/// Window snips on Wayland go through GNOME's own screenshot tool, which puts the PNG on the clipboard history
+/// path. So with `clipboard_history = false` (also the invalid-config default) Window is not offered there.
+fn window_ok(clipboard_history: bool, wayland: bool) -> bool {
+    clipboard_history || !wayland
+}
+
+pub fn window_allowed(cfg: &config::Config) -> bool {
+    window_ok(cfg.clipboard_history, platform::wayland())
+}
+
+const WINDOW_REFUSED: &str = "window mode on Wayland uses GNOME's screenshot tool, which keeps clipboard history; it is off because clipboard_history = false";
 
 /// Args for the child process. Only fixed strings and digits (never a shell, S12).
 pub fn child_args(capture: bool, mode: Mode, delay: u32) -> Vec<String> {
@@ -181,6 +200,10 @@ fn show_error(msg: &str) {
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
 fn run_capture(args: Args) -> ExitCode {
     let cfg = config::load();
+    if args.mode == Mode::Window && !window_allowed(&cfg) {
+        eprintln!("snip: {WINDOW_REFUSED}");
+        return ExitCode::from(EXIT_USAGE);
+    }
     if args.ret {
         // The main window that started us is still closing: keep it and its animation out of the shot.
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -188,7 +211,7 @@ fn run_capture(args: Args) -> ExitCode {
     if args.delay > 0 {
         std::thread::sleep(std::time::Duration::from_secs(args.delay.into()));
     }
-    let shot = match platform::capture_desktop() {
+    let shot = match platform::capture_desktop(args.mode == Mode::Window) {
         Ok(s) => s,
         Err(platform::CaptureError::Cancelled) => {
             if args.ret {
@@ -217,8 +240,19 @@ fn run_capture(args: Args) -> ExitCode {
         exit: EXIT_CANCELLED,
         spawn: None,
     };
-    let (app, viewport) = if args.mode == Mode::Full {
-        let img = shot::cut(&shot, &shot::full_rect(&shot), &shot::Selection::Full)
+    // Full, and Window where the platform cannot list windows (Wayland: the returned image is already the window).
+    let direct = match args.mode {
+        Mode::Full => Some(shot::full_rect(&shot)),
+        Mode::Window if shot.windows.is_none() => Some(shot::MonRect {
+            x: 0,
+            y: 0,
+            w: shot.image.width(),
+            h: shot.image.height(),
+        }),
+        _ => None,
+    };
+    let (app, viewport) = if let Some(rect) = direct {
+        let img = shot::cut(&shot, &rect, &shot::Selection::Full)
             .filter(|i| shot::fits(i.width(), i.height()));
         let Some(img) = img else {
             eprintln!("snip: capture returned an empty or too large image");
@@ -263,6 +297,10 @@ fn run_capture(args: Args) -> ExitCode {
 /// The main window (screen-1): New starts `snip --capture ... --return` and this process ends.
 fn run_home(args: Args) -> ExitCode {
     let cfg = config::load();
+    if args.mode == Mode::Window && !window_allowed(&cfg) {
+        eprintln!("snip: {WINDOW_REFUSED}");
+        return ExitCode::from(EXIT_USAGE);
+    }
     let mut clip = clip::Clip::default();
     let mut out = app::Outcome {
         exit: EXIT_DONE,
@@ -340,6 +378,8 @@ mod args_tests {
     #[test]
     fn args_mode_and_delay() {
         assert_eq!(p("--mode free"), home(Mode::Free, 0));
+        assert_eq!(p("--mode window"), home(Mode::Window, 0));
+        assert_eq!(p("--capture --mode window"), cap(Mode::Window, 0));
         assert_eq!(p("--mode free --delay 5"), home(Mode::Free, 5));
         assert_eq!(p("--capture --mode full --delay 30"), cap(Mode::Full, 30));
         assert_eq!(p("--capture --delay 0"), cap(Mode::Rect, 0));
@@ -360,7 +400,7 @@ mod args_tests {
 
     #[test]
     fn child_args_round_trip_through_parse_args() {
-        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
             for d in [0, 3, 5, 10, 30] {
                 let ret = Ok(Cmd::Capture(Args {
                     mode: m,
@@ -381,10 +421,11 @@ mod args_tests {
             "--mode",
             "--delay",
             "rect",
+            "window",
             "free",
             "full",
         ];
-        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
             for a in child_args(true, m, 7)
                 .into_iter()
                 .chain(child_args(false, m, 7))
@@ -415,7 +456,7 @@ mod args_tests {
         for bad in [
             "--bogus",
             "--mode",
-            "--mode window",
+            "--mode win",
             "--mode FULL",
             "--delay",
             "--delay 31",
@@ -444,7 +485,7 @@ mod args_tests {
 
     #[test]
     fn args_mode_as_str_roundtrip() {
-        for m in [Mode::Rect, Mode::Free, Mode::Full] {
+        for m in [Mode::Rect, Mode::Window, Mode::Free, Mode::Full] {
             assert_eq!(p(&format!("--mode {}", m.as_str())), home(m, 0));
         }
     }
@@ -455,5 +496,16 @@ mod args_tests {
             [EXIT_DONE, EXIT_CANCELLED, EXIT_USAGE, EXIT_CAPTURE, EXIT_UI],
             [0, 1, 2, 3, 4]
         );
+    }
+
+    #[test]
+    fn window_ok_only_refused_on_wayland_without_history() {
+        assert!(!window_ok(false, true));
+        assert!(window_ok(true, true));
+        assert!(
+            window_ok(false, false),
+            "X11 and Windows read no clipboard history"
+        );
+        assert!(window_ok(true, false));
     }
 }

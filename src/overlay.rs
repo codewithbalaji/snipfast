@@ -1,7 +1,9 @@
 //! Frozen, dimmed overlay: one borderless fullscreen window per monitor (same state, one `ui` call each),
-//! crosshair, a floating toolbar on monitor 0, rect / freeform / full selection.
+//! crosshair, a floating toolbar on monitor 0, rect / window / freeform / full selection.
 use crate::Mode;
-use crate::shot::{MAX_TEX, MonRect, Selection, Shot, full_rect, rect_from_drag};
+use crate::shot::{
+    MAX_TEX, MonRect, PxRect, Selection, Shot, full_rect, rect_from_drag, window_at,
+};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind,
@@ -16,6 +18,8 @@ pub enum OverlayResult {
         mon: MonRect,
         ppp: f32,
     },
+    /// Window clicked on a platform that cannot list windows (Wayland): hand off to GNOME's picker.
+    WindowPortal,
 }
 
 enum Drag {
@@ -29,18 +33,28 @@ pub struct OverlayState {
     mode: Mode,
     /// The drag belongs to the viewport (monitor index) it started in.
     drag: Option<(usize, Drag)>,
+    /// Window under the pointer in Window mode, image px. A click snips exactly this rect.
+    hover: Option<PxRect>,
+    /// Window is offered (false on Wayland when clipboard_history is off, see `window_allowed`).
+    window_ok: bool,
     warned: bool,
 }
 
 impl OverlayState {
-    pub fn new(mons: Vec<MonRect>, mode: Mode) -> Self {
+    pub fn new(mons: Vec<MonRect>, mode: Mode, window_ok: bool) -> Self {
         // Full never draws a drag, the toolbar button snips at once; start in Rect.
-        let mode = if mode == Mode::Full { Mode::Rect } else { mode };
+        let mode = match mode {
+            Mode::Full => Mode::Rect,
+            Mode::Window if !window_ok => Mode::Rect,
+            m => m,
+        };
         OverlayState {
             tex: vec![None; mons.len()],
             mons,
             mode,
             drag: None,
+            hover: None,
+            window_ok,
             warned: false,
         }
     }
@@ -50,7 +64,7 @@ impl OverlayState {
         self.mons.len()
     }
 
-    /// Rect or Free, whichever the toolbar currently has.
+    /// Rect, Window or Free, whichever the toolbar currently has.
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -101,6 +115,62 @@ pub fn to_image_px(p: Pos2, view: Rect, mon: &MonRect) -> [f32; 2] {
         mon.x as f32 + (p.x - view.min.x) * sx,
         mon.y as f32 + (p.y - view.min.y) * sy,
     ]
+}
+
+/// Image-px rect -> screen points inside `view` (inverse of `to_image_px`; may extend past `view`).
+fn to_view(r: PxRect, view: Rect, mon: &MonRect) -> Rect {
+    let (sx, sy) = (view.width() / mon.w as f32, view.height() / mon.h as f32);
+    let at = |x: u32, y: u32| {
+        egui::pos2(
+            view.min.x + (x as f32 - mon.x as f32) * sx,
+            view.min.y + (y as f32 - mon.y as f32) * sy,
+        )
+    };
+    Rect::from_min_max(at(r.x, r.y), at(r.x + r.w, r.y + r.h))
+}
+
+/// A click in Window mode snips exactly the highlighted rect, nothing else.
+fn pick(hover: Option<PxRect>) -> Option<Selection> {
+    hover.map(Selection::Rect)
+}
+
+/// Undimmed `sel` (screen points, inside `view`) of the frozen image, white border and a size label.
+fn paint_clear(
+    painter: &egui::Painter,
+    tex: egui::TextureId,
+    view: Rect,
+    sel: Rect,
+    label: String,
+) {
+    let uv = Rect::from_min_max(
+        egui::pos2(
+            (sel.min.x - view.min.x) / view.width(),
+            (sel.min.y - view.min.y) / view.height(),
+        ),
+        egui::pos2(
+            (sel.max.x - view.min.x) / view.width(),
+            (sel.max.y - view.min.y) / view.height(),
+        ),
+    );
+    painter.image(tex, sel, uv, Color32::WHITE);
+    painter.rect_stroke(
+        sel,
+        0.0,
+        Stroke::new(1.0, Color32::WHITE),
+        StrokeKind::Outside,
+    );
+    let at = if sel.min.y > 28.0 {
+        sel.left_top() - egui::vec2(0.0, 24.0)
+    } else {
+        sel.left_top() + egui::vec2(4.0, 4.0)
+    };
+    let galley = painter.layout_no_wrap(label, FontId::proportional(13.0), Color32::WHITE);
+    painter.rect_filled(
+        Rect::from_min_size(at, galley.size()).expand(3.0),
+        3.0,
+        Color32::from_black_alpha(190),
+    );
+    painter.galley(at, galley, Color32::WHITE);
 }
 
 /// Add a lasso point if it moved at least 1.5 pt (keeps the polygon small); hard cap against runaway drags.
@@ -187,7 +257,7 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
         )
         .on_hover_cursor(CursorIcon::Crosshair);
     let pos = bg.interact_pointer_pos();
-    if bg.drag_started() {
+    if bg.drag_started() && st.mode != Mode::Window {
         st.drag = pos.map(|p| {
             let d = if st.mode == Mode::Free {
                 Drag::Free(vec![p])
@@ -215,48 +285,36 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     {
         result = OverlayResult::Done { sel, mon, ppp };
     }
+    if st.mode == Mode::Window {
+        let wins = shot.windows.as_deref().unwrap_or(&[]);
+        if let Some(p) = ctx
+            .input(|inp| inp.pointer.hover_pos())
+            .filter(|p| view.contains(*p))
+        {
+            st.hover = window_at(wins, to_image_px(p, view, &mon));
+        }
+        if bg.drag_stopped()
+            && let Some(sel) = pick(st.hover)
+        {
+            result = OverlayResult::Done { sel, mon, ppp };
+        }
+        if let Some(h) = st.hover {
+            let r = to_view(h, view, &mon).intersect(view);
+            if r.width() > 0.0 && r.height() > 0.0 {
+                paint_clear(&painter, tex.id(), view, r, format!("{} x {}", h.w, h.h));
+            }
+        }
+    }
 
     match st.drag.as_ref().filter(|_| mine).map(|(_, d)| d) {
         Some(Drag::Rect { a, b }) => {
             let sel = Rect::from_two_pos(*a, *b).intersect(view);
-            let uv = Rect::from_min_max(
-                egui::pos2(
-                    (sel.min.x - view.min.x) / view.width(),
-                    (sel.min.y - view.min.y) / view.height(),
-                ),
-                egui::pos2(
-                    (sel.max.x - view.min.x) / view.width(),
-                    (sel.max.y - view.min.y) / view.height(),
-                ),
-            );
-            painter.image(tex.id(), sel, uv, Color32::WHITE); // undimmed
-            painter.rect_stroke(
-                sel,
-                0.0,
-                Stroke::new(1.0, Color32::WHITE),
-                StrokeKind::Outside,
-            );
             if let Some(r) = rect_from_drag(
                 to_image_px(*a, view, &mon),
                 to_image_px(*b, view, &mon),
                 &mon,
             ) {
-                let at = if sel.min.y > 28.0 {
-                    sel.left_top() - egui::vec2(0.0, 24.0)
-                } else {
-                    sel.left_top() + egui::vec2(4.0, 4.0)
-                };
-                let galley = painter.layout_no_wrap(
-                    format!("{} x {}", r.w, r.h),
-                    FontId::proportional(13.0),
-                    Color32::WHITE,
-                );
-                painter.rect_filled(
-                    Rect::from_min_size(at, galley.size()).expand(3.0),
-                    3.0,
-                    Color32::from_black_alpha(190),
-                );
-                painter.galley(at, galley, Color32::WHITE);
+                paint_clear(&painter, tex.id(), view, sel, format!("{} x {}", r.w, r.h));
             }
         }
         Some(Drag::Free(v)) => {
@@ -268,7 +326,7 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
         None => {}
     }
 
-    let (mut full, mut close) = (false, false);
+    let (mut full, mut close, mut portal) = (false, false, false);
     if i == 0 {
         egui::Area::new(Id::unique(egui::IdSalt::new("toolbar")))
             .anchor(Align2::CENTER_TOP, [0.0, 16.0])
@@ -277,6 +335,19 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut st.mode, Mode::Rect, "Rect");
+                        if st.window_ok {
+                            let mut r = ui.selectable_label(st.mode == Mode::Window, "Window");
+                            if crate::platform::wayland() {
+                                r = r.on_hover_text(crate::home::WAYLAND_WINDOW_NOTE);
+                            }
+                            if r.clicked() {
+                                if shot.windows.is_none() {
+                                    portal = true; // cannot list windows here: GNOME's picker does it
+                                } else {
+                                    st.mode = Mode::Window;
+                                }
+                            }
+                        }
                         ui.selectable_value(&mut st.mode, Mode::Free, "Free");
                         full = ui.button("Full").clicked();
                         ui.separator();
@@ -288,6 +359,9 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
 
     if close || esc {
         return OverlayResult::Cancel;
+    }
+    if portal {
+        return OverlayResult::WindowPortal;
     }
     if full {
         return OverlayResult::Done {
@@ -453,8 +527,65 @@ mod tests {
 
     #[test]
     fn new_starts_full_as_rect() {
-        let st = OverlayState::new(vec![MON, MON], Mode::Full);
+        let st = OverlayState::new(vec![MON, MON], Mode::Full, true);
         assert_eq!((st.mode(), st.count()), (Mode::Rect, 2));
-        assert_eq!(OverlayState::new(vec![MON], Mode::Free).mode(), Mode::Free);
+        assert_eq!(
+            OverlayState::new(vec![MON], Mode::Free, true).mode(),
+            Mode::Free
+        );
+        assert_eq!(
+            OverlayState::new(vec![MON], Mode::Window, true).mode(),
+            Mode::Window
+        );
+        assert_eq!(
+            OverlayState::new(vec![MON], Mode::Window, false).mode(),
+            Mode::Rect
+        );
+    }
+
+    #[test]
+    fn to_view_inverts_to_image_px() {
+        let mon = MonRect {
+            x: 1920,
+            y: 10,
+            w: 1920,
+            h: 1080,
+        };
+        let r = PxRect {
+            x: 2020,
+            y: 110,
+            w: 500,
+            h: 375,
+        };
+        let v = to_view(r, view(), &mon);
+        assert_eq!((v.min, v.max), (pos2(80.0, 80.0), pos2(480.0, 380.0)));
+        let back = to_image_px(v.min, view(), &mon);
+        assert_eq!(back, [2020.0, 110.0]);
+        // A window that starts left of this monitor extends past the view's left edge.
+        let wide = PxRect {
+            x: 1820,
+            y: 10,
+            w: 200,
+            h: 100,
+        };
+        assert!(to_view(wide, view(), &mon).min.x < 0.0);
+    }
+
+    #[test]
+    fn click_snips_exactly_the_highlighted_rect() {
+        let h = PxRect {
+            x: 5,
+            y: 6,
+            w: 70,
+            h: 80,
+        };
+        let Some(Selection::Rect(r)) = pick(Some(h)) else {
+            panic!("no rect")
+        };
+        assert_eq!(r, h);
+        assert!(
+            pick(None).is_none(),
+            "a click outside every window does nothing"
+        );
     }
 }
