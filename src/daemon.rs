@@ -1,8 +1,6 @@
 //! `snip --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
 //! start. A trigger starts `snip --capture --mode <default_mode>` as a separate process, so a dead daemon never takes a
 //! running snip down with it. One instance only (lock file, S14).
-#![allow(dead_code)] // temporary: removed once the hotkey threads and the tray use everything
-
 use crate::app::Spawn;
 use crate::{EXIT_DONE, EXIT_UI, Mode, config};
 use std::ffi::OsString;
@@ -133,10 +131,10 @@ pub fn parse_hotkey(s: &str) -> Result<Option<Hotkey>, &'static str> {
 
 fn parse_key(k: &str) -> Result<Key, &'static str> {
     let mut chars = k.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            return Ok(Key::Char(c));
-        }
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && (c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        return Ok(Key::Char(c));
     }
     if k == "print" {
         return Ok(Key::Print);
@@ -300,9 +298,59 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
     Ok(())
 }
 
-/// Returns false if the tray could not start.
-fn start_tray(_tx: mpsc::Sender<Msg>) -> bool {
-    false
+/// Tray icon with "New snip" and "Quit". ksni has no activation-token support, so tray snips start without a token.
+struct SnipTray {
+    tx: mpsc::Sender<Msg>,
+}
+
+impl ksni::Tray for SnipTray {
+    fn id(&self) -> String {
+        "snip".into()
+    }
+    fn title(&self) -> String {
+        "Snip".into()
+    }
+    fn icon_name(&self) -> String {
+        "applets-screenshooter-symbolic".into()
+    }
+    fn activate(&mut self, _x: i32, _y: i32) {
+        let _ = self.tx.send(Msg::Snip(None));
+    }
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::StandardItem;
+        vec![
+            StandardItem {
+                label: "New snip".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.tx.send(Msg::Snip(None));
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: "Quit".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.tx.send(Msg::Quit);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+/// The handle is kept for the whole run; whether dropping it removes the icon is not verified. `None` = no tray
+/// (GNOME without the AppIndicator extension has no StatusNotifierWatcher).
+fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipTray>> {
+    use ksni::blocking::TrayMethods;
+    match (SnipTray { tx }).spawn() {
+        Ok(h) => Some(h),
+        Err(_) => {
+            eprintln!("snip: no tray (GNOME needs the AppIndicator extension); hotkey only");
+            None
+        }
+    }
 }
 
 /// First keycode whose column 0 (no modifier) is `sym`. `keysyms` is `get_keyboard_mapping` data: `per` entries per
@@ -352,10 +400,10 @@ fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
         .map_err(|_| taken())?;
     }
     loop {
-        if let Event::KeyPress(_) = conn.wait_for_event().map_err(|e| e.to_string())? {
-            if tx.send(Msg::Snip(None)).is_err() {
-                return Ok(());
-            }
+        if let Event::KeyPress(_) = conn.wait_for_event().map_err(|e| e.to_string())?
+            && tx.send(Msg::Snip(None)).is_err()
+        {
+            return Ok(());
         }
     }
 }
@@ -398,7 +446,8 @@ pub fn run() -> ExitCode {
     if let Some(hk) = hk {
         start_hotkey(hk, tx.clone());
     }
-    let tray_ok = start_tray(tx.clone());
+    let _tray = start_tray(tx.clone()); // held until run() returns
+    let tray_ok = _tray.is_some();
     drop(tx);
     if hk.is_none() && !tray_ok {
         crate::report("Nothing to run: no hotkey and no tray icon.");
@@ -449,11 +498,25 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("snip-test-{}-{name}", std::process::id()));
+    /// A fresh temp folder, removed again on drop.
+    struct Tmp(PathBuf);
+    impl std::ops::Deref for Tmp {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn tmp(name: &str) -> Tmp {
+        let d =
+            std::env::temp_dir().join(format!("snip-daemon-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        Tmp(d)
     }
     fn chmod(p: &Path, mode: u32) {
         std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
