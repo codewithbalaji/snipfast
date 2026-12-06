@@ -1,11 +1,16 @@
-//! X11 capture: one GetImage of the root window, monitors from RandR CRTCs (winit's order).
+//! X11 capture: one GetImage of the root window, monitors from RandR CRTCs (winit's order), windows from EWMH.
 
 use super::CaptureError;
-use crate::shot::{MonRect, Shot, clamp_rect};
+use crate::shot::{MonRect, PxRect, Shot, clamp_rect};
 use image::RgbaImage;
 use x11rb::connection::Connection;
+use x11rb::cookie::Cookie;
+use x11rb::errors::ConnectionError;
 use x11rb::protocol::randr;
-use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ImageOrder, Window};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ConnectionExt, GetGeometryReply, GetPropertyReply, GetWindowAttributesReply,
+    ImageFormat, ImageOrder, MapState, TranslateCoordinatesReply, Window,
+};
 
 fn fail(msg: impl std::fmt::Display) -> CaptureError {
     CaptureError::Failed(msg.to_string())
@@ -63,10 +68,11 @@ pub fn capture() -> Result<Shot, CaptureError> {
             h: h as u32,
         });
     }
+    let windows = Some(list_windows(&conn, screen.root, (w as u32, h as u32)));
     Ok(Shot {
         image,
         monitors,
-        windows: None,
+        windows,
     })
 }
 
@@ -136,6 +142,189 @@ fn crtc_rects(crtcs: &[CrtcInfo], root: (u16, u16)) -> Vec<MonRect> {
         });
     }
     out
+}
+
+/// Extents are untrusted client data: only CARDINAL/32 with exactly 4 values count, each capped at 512 px.
+/// Order: left, right, top, bottom.
+fn prop_extents(type_ok: bool, format: u8, vals: Option<Vec<u32>>) -> [u32; 4] {
+    match vals {
+        Some(v) if type_ok && format == 32 && v.len() == 4 => {
+            [v[0], v[1], v[2], v[3]].map(|e| e.min(512))
+        }
+        _ => [0; 4],
+    }
+}
+
+/// Visible frame of a window as [x, y, w, h] (i64, may be off-screen): client rect plus the WM frame
+/// (`net`) minus the GTK client-side shadow (`gtk`, capped at half the client per axis).
+fn frame_rect(x: i16, y: i16, w: u16, h: u16, net: [u32; 4], gtk: [u32; 4]) -> [i64; 4] {
+    let g = [
+        gtk[0].min(w as u32 / 2),
+        gtk[1].min(w as u32 / 2),
+        gtk[2].min(h as u32 / 2),
+        gtk[3].min(h as u32 / 2),
+    ]
+    .map(i64::from);
+    let n = net.map(i64::from);
+    [
+        x as i64 - n[0] + g[0],
+        y as i64 - n[2] + g[2],
+        w as i64 + n[0] + n[1] - g[0] - g[1],
+        h as i64 + n[2] + n[3] - g[2] - g[3],
+    ]
+}
+
+/// Atoms that can be missing: `intern_atom(only_if_exists)` gives NONE (0), and a property read on it fails.
+struct Atoms {
+    stacking: Atom,
+    net_extents: Atom,
+    gtk_extents: Atom,
+    state: Atom,
+    hidden: Atom,
+    wtype: Atom,
+    desktop: Atom,
+    dock: Atom,
+}
+
+fn intern_atoms(conn: &impl Connection) -> Result<Atoms, x11rb::errors::ReplyError> {
+    let names: [&[u8]; 8] = [
+        b"_NET_CLIENT_LIST_STACKING",
+        b"_NET_FRAME_EXTENTS",
+        b"_GTK_FRAME_EXTENTS",
+        b"_NET_WM_STATE",
+        b"_NET_WM_STATE_HIDDEN",
+        b"_NET_WM_WINDOW_TYPE",
+        b"_NET_WM_WINDOW_TYPE_DESKTOP",
+        b"_NET_WM_WINDOW_TYPE_DOCK",
+    ];
+    let cookies: Vec<_> = names
+        .iter()
+        .map(|n| conn.intern_atom(true, n))
+        .collect::<Result<_, _>>()?;
+    let mut a = [0; 8];
+    for (slot, c) in a.iter_mut().zip(cookies) {
+        *slot = c.reply()?.atom;
+    }
+    let [
+        stacking,
+        net_extents,
+        gtk_extents,
+        state,
+        hidden,
+        wtype,
+        desktop,
+        dock,
+    ] = a;
+    Ok(Atoms {
+        stacking,
+        net_extents,
+        gtk_extents,
+        state,
+        hidden,
+        wtype,
+        desktop,
+        dock,
+    })
+}
+
+/// 32-bit values of a property reply, only if it has the expected type.
+fn vals32(r: Option<GetPropertyReply>, ty: impl Into<Atom>) -> (bool, u8, Option<Vec<u32>>) {
+    let Some(r) = r else { return (false, 0, None) };
+    (
+        r.type_ == ty.into(),
+        r.format,
+        r.value32().map(|v| v.collect()),
+    )
+}
+
+/// Requests for one window, all sent before any reply is read.
+struct Pending<'c, C: Connection> {
+    attrs: Cookie<'c, C, GetWindowAttributesReply>,
+    geom: Cookie<'c, C, GetGeometryReply>,
+    origin: Cookie<'c, C, TranslateCoordinatesReply>,
+    props: [Cookie<'c, C, GetPropertyReply>; 4], // net extents, gtk extents, state, type
+}
+
+fn send<'c, C: Connection>(
+    conn: &'c C,
+    root: Window,
+    win: Window,
+    a: &Atoms,
+) -> Result<Pending<'c, C>, ConnectionError> {
+    let prop = |atom, ty: AtomEnum, len| conn.get_property(false, win, atom, ty, 0, len);
+    Ok(Pending {
+        attrs: conn.get_window_attributes(win)?,
+        geom: conn.get_geometry(win)?,
+        origin: conn.translate_coordinates(win, root, 0, 0)?,
+        props: [
+            prop(a.net_extents, AtomEnum::CARDINAL, 4)?,
+            prop(a.gtk_extents, AtomEnum::CARDINAL, 4)?,
+            prop(a.state, AtomEnum::ATOM, 64)?,
+            prop(a.wtype, AtomEnum::ATOM, 16)?,
+        ],
+    })
+}
+
+/// None if the window vanished, is not viewable, is hidden, is a desktop or dock, or lies outside the image.
+fn resolve<C: Connection>(p: Pending<'_, C>, a: &Atoms, img: (u32, u32)) -> Option<PxRect> {
+    let attrs = p.attrs.reply().ok()?;
+    let geom = p.geom.reply().ok()?;
+    let origin = p.origin.reply().ok()?;
+    let [net, gtk, state, wtype] = p.props.map(|c| c.reply().ok());
+    if attrs.map_state != MapState::VIEWABLE {
+        return None;
+    }
+    let has = |r, atom: Atom| {
+        let (ok, fmt, v) = vals32(r, AtomEnum::ATOM);
+        ok && fmt == 32 && v.is_some_and(|v| v.contains(&atom))
+    };
+    if has(state, a.hidden) || has(wtype.clone(), a.desktop) || has(wtype, a.dock) {
+        return None;
+    }
+    let ext = |r| {
+        let (ok, fmt, v) = vals32(r, AtomEnum::CARDINAL);
+        prop_extents(ok, fmt, v)
+    };
+    let [x, y, w, h] = frame_rect(
+        origin.dst_x,
+        origin.dst_y,
+        geom.width,
+        geom.height,
+        ext(net),
+        ext(gtk),
+    );
+    clamp_rect(x, y, w, h, img)
+}
+
+/// Viewable top-level windows, front-most first, as frame rects in image px. Needs an EWMH window manager;
+/// without one the list is empty (with a warning). Reads only geometry, map state, state, type and extents.
+fn list_windows(conn: &impl Connection, root: Window, img: (u32, u32)) -> Vec<PxRect> {
+    let one = || -> Option<Vec<PxRect>> {
+        let a = intern_atoms(conn).ok()?;
+        let list = conn
+            .get_property(false, root, a.stacking, AtomEnum::WINDOW, 0, 4096)
+            .ok()?
+            .reply()
+            .ok()?;
+        let (ok, fmt, ids) = vals32(Some(list), AtomEnum::WINDOW);
+        let ids = ids.filter(|_| ok && fmt == 32)?;
+        // Stacking order is bottom-to-top; reverse it. A window that vanished mid-way is skipped.
+        let pending: Vec<_> = ids
+            .iter()
+            .rev()
+            .filter_map(|w| send(conn, root, *w, &a).ok())
+            .collect();
+        Some(
+            pending
+                .into_iter()
+                .filter_map(|p| resolve(p, &a, img))
+                .collect(),
+        )
+    };
+    one().unwrap_or_else(|| {
+        eprintln!("snip: no window list from the window manager; window mode finds nothing");
+        Vec::new()
+    })
 }
 
 /// Z_PIXMAP, 32 bpp, LSB-first, masks R=0xff0000 G=0xff00 B=0xff -> RGBA with alpha 255.
@@ -213,6 +402,54 @@ mod tests {
                 w: 50,
                 h: 100
             }]
+        );
+    }
+
+    #[test]
+    fn prop_extents_rejects_bad_data_and_caps() {
+        let v = Some(vec![1, 2, 3, 4]);
+        assert_eq!(prop_extents(true, 32, v.clone()), [1, 2, 3, 4]);
+        assert_eq!(prop_extents(false, 32, v.clone()), [0; 4], "wrong type");
+        assert_eq!(prop_extents(true, 8, v), [0; 4], "wrong format");
+        assert_eq!(
+            prop_extents(true, 32, Some(vec![1, 2, 3])),
+            [0; 4],
+            "wrong length"
+        );
+        assert_eq!(prop_extents(true, 32, Some(vec![1; 5])), [0; 4]);
+        assert_eq!(prop_extents(true, 32, None), [0; 4]);
+        assert_eq!(
+            prop_extents(true, 32, Some(vec![9999, 512, 513, 0])),
+            [512, 512, 512, 0]
+        );
+    }
+
+    #[test]
+    fn frame_rect_none_wm_gtk_both() {
+        assert_eq!(
+            frame_rect(100, 50, 200, 100, [0; 4], [0; 4]),
+            [100, 50, 200, 100]
+        );
+        // WM frame: 1 left, 2 right, 20 top (title bar), 3 bottom.
+        assert_eq!(
+            frame_rect(100, 50, 200, 100, [1, 2, 20, 3], [0; 4]),
+            [99, 30, 203, 123]
+        );
+        // GTK shadow: 10 on every side is inside the client.
+        assert_eq!(
+            frame_rect(100, 50, 200, 100, [0; 4], [10; 4]),
+            [110, 60, 180, 80]
+        );
+        assert_eq!(
+            frame_rect(100, 50, 200, 100, [1, 2, 20, 3], [10; 4]),
+            [109, 40, 183, 103]
+        );
+        // A client cannot claim more than half of itself per side.
+        assert_eq!(frame_rect(0, 0, 100, 40, [0; 4], [512; 4]), [50, 20, 0, 0]);
+        // Off-screen origin stays representable.
+        assert_eq!(
+            frame_rect(-300, -20, 200, 100, [0; 4], [0; 4]),
+            [-300, -20, 200, 100]
         );
     }
 }
