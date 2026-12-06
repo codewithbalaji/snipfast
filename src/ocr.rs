@@ -14,6 +14,8 @@ pub struct Line {
 /// Largest image (w*h) we will run on: 4K dense text took 34 s and 175 MB.
 pub const MAX_PX: u64 = 3840 * 2160;
 
+pub const TOO_BIG: &str = "Too large for text detection; crop it first";
+
 pub fn too_big(w: u32, h: u32) -> bool {
     u64::from(w) * u64::from(h) > MAX_PX
 }
@@ -48,7 +50,7 @@ impl Job {
 /// Lines of `img` in reading order, rects in base px (`origin` = where `img` sits in the base).
 pub fn recognize(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Line>, String> {
     if too_big(img.width(), img.height()) {
-        return Err("Too large for text detection; crop it first".into());
+        return Err(TOO_BIG.into());
     }
     read(img, origin, job)
 }
@@ -173,10 +175,11 @@ mod linux {
                 5 => {
                     let word = f[11].trim();
                     let conf = f[10].parse::<f32>().unwrap_or(-1.0);
-                    if conf >= min_conf && !word.is_empty() {
-                        if let Some(l) = lines.iter_mut().rev().find(|l| l.0 == key) {
-                            l.2.push(word);
-                        }
+                    if conf >= min_conf
+                        && !word.is_empty()
+                        && let Some(l) = lines.iter_mut().rev().find(|l| l.0 == key)
+                    {
+                        l.2.push(word);
                     }
                 }
                 _ => {}

@@ -1,4 +1,4 @@
-//! The editor: annotate the snip (pen, highlighter, eraser, shapes, crop), then Copy, Save or close with a discard prompt.
+//! The editor: annotate the snip (pen, highlighter, eraser, shapes, crop, text lines), then Copy, Save or close with a discard prompt.
 mod ops;
 mod render;
 use crate::Mode;
@@ -6,6 +6,7 @@ use crate::clip::Clip;
 use crate::config::Config;
 use crate::export;
 use crate::home;
+use crate::ocr;
 use crate::overlay::to_image_px;
 use crate::shot::{MonRect, PxRect};
 use eframe::egui::{
@@ -14,7 +15,9 @@ use eframe::egui::{
 use image::RgbaImage;
 use ops::{Doc, HL_ALPHA, Op, ShapeKind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,12 +27,105 @@ enum Tool {
     Eraser,
     Shapes,
     Crop,
+    Text,
 }
 
 /// Colour and width (base-image px) of a tool. In memory only.
 struct Brush {
     rgb: [u8; 3],
     width: f32,
+}
+
+/// The lines of one run, or why there are none.
+type Found = Result<Vec<ocr::Line>, String>;
+
+/// One text-detection run (one tesseract process at most). Dropping it cancels the run and kills tesseract at once.
+struct Worker {
+    crop: Option<PxRect>,
+    /// None once the result was taken (or dropped).
+    rx: Option<mpsc::Receiver<Found>>,
+    handle: JoinHandle<()>,
+    job: Arc<ocr::Job>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.job.cancel();
+    }
+}
+
+/// Text detection state. `done` = the crop it was run for and the result; shown only while the crop still matches.
+#[derive(Default)]
+struct Ocr {
+    worker: Option<Worker>,
+    done: Option<(Option<PxRect>, Found)>,
+}
+
+impl Ocr {
+    /// The detected lines, if they belong to `crop`.
+    fn lines(&self, crop: Option<PxRect>) -> Option<&[ocr::Line]> {
+        match &self.done {
+            Some((c, Ok(l))) if *c == crop => Some(l),
+            _ => None,
+        }
+    }
+}
+
+enum Poll {
+    Wait,
+    Keep(Found),
+    Drop,
+}
+
+/// What to do with the worker's channel this frame. A cancelled run is always dropped (never kept as the crop's
+/// answer, or the crop would not be retried). A result for another crop is dropped. A failure is kept: no retry loop.
+fn poll(
+    msg: Result<Found, TryRecvError>,
+    run_crop: Option<PxRect>,
+    crop: Option<PxRect>,
+    cancelled: bool,
+) -> Poll {
+    if cancelled {
+        return Poll::Drop;
+    }
+    let res = match msg {
+        Err(TryRecvError::Empty) => return Poll::Wait,
+        Err(TryRecvError::Disconnected) => Err("Text detection failed".to_string()),
+        Ok(r) => r,
+    };
+    if run_crop == crop {
+        Poll::Keep(res)
+    } else {
+        Poll::Drop
+    }
+}
+
+/// Start a run: Text tool open, nothing done for this crop yet, no run still alive.
+fn start_due(
+    text_tool: bool,
+    done_crop: Option<Option<PxRect>>,
+    crop: Option<PxRect>,
+    busy: bool,
+) -> bool {
+    text_tool && !busy && done_crop != Some(crop)
+}
+
+/// First line whose box contains the base-image point.
+fn line_at(lines: &[ocr::Line], px: [f32; 2]) -> Option<usize> {
+    lines.iter().position(|l| {
+        let r = l.rect;
+        px[0] >= r.x as f32
+            && px[0] < (r.x + r.w) as f32
+            && px[1] >= r.y as f32
+            && px[1] < (r.y + r.h) as f32
+    })
+}
+
+/// A text copy replaced the image on the clipboard, so the snip no longer counts as copied (closing asks again).
+fn after_text_copy(copied: &mut Option<(u64, bool)>, res: &Result<(), String>) {
+    if res.is_ok() {
+        *copied = None;
+    }
 }
 
 /// What the editor asks of the app after a frame.
@@ -70,6 +166,7 @@ pub struct EditorState {
     discard_confirmed: bool,
     confirm_close: bool,
     status: String,
+    ocr: Ocr,
     save_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Window size we asked for (points). None until `fit_window` ran.
     target: Option<Vec2>,
@@ -174,6 +271,7 @@ impl EditorState {
             discard_confirmed: false,
             confirm_close: false,
             status: cfg.warning.clone().unwrap_or_default(),
+            ocr: Ocr::default(),
             save_rx: None,
             target: None,
             resent: false,
@@ -247,6 +345,94 @@ impl EditorState {
     fn needs_discard_prompt(&self) -> bool {
         let rev = Some(self.doc.rev);
         !self.discard_confirmed && self.copied.map(|c| c.0) != rev && self.saved_rev != rev
+    }
+
+    /// Status line for the detection result of the current crop (counts and errors only, never the text).
+    fn text_summary(&self) -> Option<String> {
+        match &self.ocr.done {
+            Some((c, r)) if *c == self.doc.crop() => Some(match r {
+                Err(e) => e.clone(),
+                Ok(l) if l.is_empty() => "No text found".into(),
+                Ok(l) => format!("Found {} lines", l.len()),
+            }),
+            _ => None,
+        }
+    }
+
+    fn set_text_done(&mut self, crop: Option<PxRect>, res: Found) {
+        self.ocr.done = Some((crop, res));
+        if let Some(s) = self.text_summary() {
+            self.status = s;
+        }
+    }
+
+    /// Every frame, in any tool: collect the result, cancel a stale run, start the run the Text tool is owed.
+    fn text_frame(&mut self, ctx: &egui::Context) {
+        let crop = self.doc.crop();
+        if let Some(w) = &mut self.ocr.worker
+            && let Some(rx) = &w.rx
+        {
+            match poll(rx.try_recv(), w.crop, crop, w.job.is_cancelled()) {
+                Poll::Wait => {}
+                Poll::Keep(res) => {
+                    w.rx = None;
+                    let c = w.crop;
+                    self.set_text_done(c, res);
+                }
+                Poll::Drop => w.rx = None,
+            }
+        }
+        if let Some(w) = &self.ocr.worker {
+            if w.crop != crop {
+                w.job.cancel();
+            }
+            if w.rx.is_none() && w.handle.is_finished() {
+                self.ocr.worker = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        let done = self.ocr.done.as_ref().map(|d| d.0);
+        if !start_due(
+            self.tool == Tool::Text,
+            done,
+            crop,
+            self.ocr.worker.is_some(),
+        ) {
+            return;
+        }
+        let area = crop.unwrap_or(PxRect {
+            x: 0,
+            y: 0,
+            w: self.doc.base.width(),
+            h: self.doc.base.height(),
+        });
+        if ocr::too_big(area.w, area.h) {
+            self.set_text_done(crop, Err(ocr::TOO_BIG.into())); // checked before cutting a copy
+            return;
+        }
+        let cut =
+            image::imageops::crop_imm(&self.doc.base, area.x, area.y, area.w, area.h).to_image();
+        let (tx, rx) = mpsc::channel();
+        let job = Arc::new(ocr::Job::default());
+        let j = job.clone();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(ocr::recognize(&cut, [area.x, area.y], &j));
+        });
+        self.ocr.worker = Some(Worker {
+            crop,
+            rx: Some(rx),
+            handle,
+            job,
+        });
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
+    /// Put OCR text on the clipboard. Only counts go in the status (S15).
+    fn copy_text(&mut self, clip: &mut Clip, cfg: &Config, text: String, done: String) {
+        let res = clip.copy_text(text, cfg.clipboard_history);
+        after_text_copy(&mut self.copied, &res);
+        self.status = res.map_or_else(|e| e, |()| done);
     }
 
     /// Size of the picture shown (the crop, else the whole base), in px.
@@ -368,6 +554,7 @@ fn canvas_input(
                 st.crop_draft = crate::shot::rect_from_drag(a, b, &mon).or(st.crop_draft);
             }
         }
+        Tool::Text => {} // handled by `text_canvas`
         Tool::Eraser => {
             if (resp.drag_started() || resp.dragged())
                 && let Some(p) = pos
@@ -389,6 +576,60 @@ fn canvas_input(
         if keep {
             st.doc.push(op);
         }
+    }
+}
+
+/// Text tool: a box around every detected line (the text itself is never drawn), a click copies that line.
+fn text_canvas(
+    st: &mut EditorState,
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    shown: Rect,
+    area: PxRect,
+    clip: &mut Clip,
+    cfg: &Config,
+) {
+    let Some(lines) = st.ocr.lines(st.doc.crop()) else {
+        return;
+    };
+    let mon = MonRect {
+        x: area.x,
+        y: area.y,
+        w: area.w,
+        h: area.h,
+    };
+    let at = |p: Option<Pos2>| p.and_then(|p| line_at(lines, to_image_px(p, shown, &mon)));
+    let hover = at(resp.hover_pos());
+    let blue = egui::Color32::from_rgb(70, 150, 255);
+    let painter = ui.painter_at(shown);
+    for (i, l) in lines.iter().enumerate() {
+        let r = l.rect;
+        let rect = Rect::from_min_max(
+            to_screen([r.x as f32, r.y as f32], shown, area),
+            to_screen([(r.x + r.w) as f32, (r.y + r.h) as f32], shown, area),
+        );
+        if hover == Some(i) {
+            painter.rect_filled(
+                rect,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(70, 150, 255, 70),
+            );
+        }
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.5, blue),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if hover.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked()
+        && let Some(i) = at(resp.interact_pointer_pos())
+    {
+        let text = lines[i].text.clone();
+        st.copy_text(clip, cfg, text, "Copied line".into());
     }
 }
 
@@ -558,18 +799,22 @@ pub fn ui(
                 (Tool::Highlighter, "Highlighter"),
                 (Tool::Eraser, "Eraser"),
                 (Tool::Shapes, "Shapes"),
+                (Tool::Text, "Text"),
             ] {
                 ui.selectable_value(&mut st.tool, t, label);
             }
             if st.tool != before {
                 st.draft = None;
                 st.crop_draft = None; // picking another tool leaves crop mode without an op
+                if let (Tool::Text, Some(s)) = (st.tool, st.text_summary()) {
+                    st.status = s;
+                }
             }
             let brush = match st.tool {
                 Tool::Pen => Some(&mut st.pen),
                 Tool::Highlighter => Some(&mut st.hl),
                 Tool::Shapes => Some(&mut st.shape),
-                Tool::Eraser | Tool::Crop => None,
+                Tool::Eraser | Tool::Crop | Tool::Text => None,
             };
             if let Some(b) = brush {
                 ui.color_edit_button_srgb(&mut b.rgb);
@@ -588,6 +833,31 @@ pub fn ui(
                             ui.selectable_value(&mut st.shape_kind, k, format!("{k:?}"));
                         }
                     });
+            }
+            if st.tool == Tool::Text {
+                let all = st
+                    .ocr
+                    .lines(st.doc.crop())
+                    .filter(|l| !l.is_empty())
+                    .map(|l| {
+                        (
+                            l.iter()
+                                .map(|l| l.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            l.len(),
+                        )
+                    });
+                if ui
+                    .add_enabled(
+                        all.is_some() && !handing_off,
+                        egui::Button::new("Copy all text"),
+                    )
+                    .clicked()
+                    && let Some((text, n)) = all
+                {
+                    st.copy_text(clip, cfg, text, format!("Copied all text ({n} lines)"));
+                }
             }
             ui.separator();
             if st.tool == Tool::Crop {
@@ -622,6 +892,7 @@ pub fn ui(
     } else if st.tool != Tool::Crop && redo {
         st.doc.redo();
     }
+    st.text_frame(&ctx);
     if new && can_new {
         st.flush(&ctx, clip, cfg); // before the prompt check, as for Close
         if st.needs_discard_prompt() {
@@ -631,7 +902,16 @@ pub fn ui(
         }
     }
     egui::Panel::bottom("editor_status").show(ui, |ui| {
-        ui.label(&st.status);
+        let crop = st.doc.crop();
+        let owed = st.tool == Tool::Text && st.ocr.done.as_ref().map(|d| d.0) != Some(crop);
+        if owed {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Finding text\u{2026}");
+            });
+        } else {
+            ui.label(&st.status);
+        }
     });
     egui::CentralPanel::default().show(ui, |ui| {
         st.fresh(&ctx);
@@ -661,8 +941,16 @@ pub fn ui(
         let shown = Rect::from_center_size(avail.center(), nat * scale);
         ui.painter()
             .image(tex.id(), shown, uv, egui::Color32::WHITE);
-        let resp = ui.interact(shown, Id::unique("snip_canvas"), Sense::drag());
+        let sense = if st.tool == Tool::Text {
+            Sense::click()
+        } else {
+            Sense::drag()
+        };
+        let resp = ui.interact(shown, Id::unique("snip_canvas"), sense);
         canvas_input(st, ui, &resp, shown, area);
+        if st.tool == Tool::Text {
+            text_canvas(st, ui, &resp, shown, area, clip, cfg);
+        }
         if let Some(d) = &st.draft {
             paint_draft(&ui.painter_at(shown), d, shown, area);
         }
@@ -1002,6 +1290,145 @@ mod tests {
         edit(&mut st);
         assert_eq!(st.flat(&ctx).dimensions(), (4, 4), "cropped");
         assert_eq!(st.img_px(), [4, 4]);
+    }
+
+    fn line(x: u32, y: u32, w: u32, h: u32) -> ocr::Line {
+        ocr::Line {
+            text: "t".into(),
+            rect: PxRect { x, y, w, h },
+        }
+    }
+
+    fn rect(x: u32) -> Option<PxRect> {
+        Some(PxRect {
+            x,
+            y: 0,
+            w: 5,
+            h: 5,
+        })
+    }
+
+    #[test]
+    fn poll_rules() {
+        let (a, b) = (rect(1), rect(2));
+        let ok = || Ok(Ok(vec![line(0, 0, 1, 1)]));
+        assert!(matches!(
+            poll(Err(TryRecvError::Empty), a, a, false),
+            Poll::Wait
+        ));
+        assert!(matches!(poll(ok(), a, a, false), Poll::Keep(Ok(l)) if l.len() == 1));
+        assert!(
+            matches!(poll(ok(), a, b, false), Poll::Drop),
+            "result for another crop"
+        );
+        // A failure for this crop is kept, so it is not retried; for another crop it is dropped.
+        assert!(matches!(
+            poll(Ok(Err("x".into())), a, a, false),
+            Poll::Keep(Err(_))
+        ));
+        assert!(matches!(poll(Ok(Err("x".into())), a, b, false), Poll::Drop));
+        assert!(matches!(
+            poll(Err(TryRecvError::Disconnected), a, a, false),
+            Poll::Keep(Err(_))
+        ));
+        assert!(matches!(
+            poll(Err(TryRecvError::Disconnected), a, b, false),
+            Poll::Drop
+        ));
+        // Cancelled runs never become the answer, even if the crop matches again (undo).
+        let cancelled = Ok(Err("Text detection cancelled".into()));
+        assert!(
+            matches!(poll(cancelled, a, a, true), Poll::Drop),
+            "cancelled, same crop"
+        );
+        assert!(
+            matches!(poll(ok(), a, b, true), Poll::Drop),
+            "cancelled, stale crop"
+        );
+        assert!(matches!(
+            poll(Err(TryRecvError::Empty), a, a, true),
+            Poll::Drop
+        ));
+    }
+
+    #[test]
+    fn start_due_rules() {
+        let (a, b) = (rect(1), rect(2));
+        assert!(start_due(true, None, a, false), "nothing done yet");
+        assert!(start_due(true, Some(b), a, false), "done for another crop");
+        assert!(
+            start_due(true, Some(None), a, false),
+            "done for the full image, crop now set"
+        );
+        assert!(
+            !start_due(true, Some(a), a, false),
+            "done for this crop (a failure too)"
+        );
+        assert!(!start_due(true, None, a, true), "one run at a time");
+        assert!(!start_due(false, None, a, false), "only in the Text tool");
+        assert!(start_due(true, None, None, false));
+    }
+
+    #[test]
+    fn line_at_hits_and_misses() {
+        let lines = [line(10, 10, 20, 5), line(10, 30, 20, 5)];
+        assert_eq!(line_at(&lines, [10.0, 10.0]), Some(0));
+        assert_eq!(line_at(&lines, [29.9, 14.9]), Some(0));
+        assert_eq!(line_at(&lines, [30.0, 12.0]), None, "right edge is outside");
+        assert_eq!(
+            line_at(&lines, [15.0, 15.0]),
+            None,
+            "bottom edge is outside"
+        );
+        assert_eq!(line_at(&lines, [15.0, 32.0]), Some(1));
+        assert_eq!(line_at(&lines, [0.0, 0.0]), None);
+        assert_eq!(line_at(&[], [1.0, 1.0]), None);
+    }
+
+    #[test]
+    fn after_text_copy_brings_back_the_prompt() {
+        let mut st = state();
+        st.copied = Some((st.doc.rev, true));
+        assert!(!st.needs_discard_prompt());
+        after_text_copy(&mut st.copied, &Err("no display".into()));
+        assert!(
+            !st.needs_discard_prompt(),
+            "a failed text copy changes nothing"
+        );
+        after_text_copy(&mut st.copied, &Ok(()));
+        assert!(
+            st.needs_discard_prompt(),
+            "the image is no longer on the clipboard"
+        );
+    }
+
+    #[test]
+    fn text_tool_runs_once_per_crop_and_keeps_the_result() {
+        // 8x8 is under the OCR minimum: no tesseract process is started.
+        let mut st = state();
+        st.tool = Tool::Text;
+        let wait = |st: &mut EditorState| {
+            for _ in 0..200 {
+                frame(st, vec![], false, false);
+                if st.ocr.worker.is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the worker never finished");
+        };
+        wait(&mut st);
+        assert!(st.ocr.lines(None).is_some_and(|l| l.is_empty()));
+        assert_eq!(st.status, "No text found");
+        // Cropping makes the result stale; the next frames run again for the new crop.
+        edit(&mut st);
+        assert!(st.ocr.lines(st.doc.crop()).is_none());
+        wait(&mut st);
+        assert!(st.ocr.lines(st.doc.crop()).is_some());
+        // Undo back to the full image: that result was replaced, so it runs again (once).
+        st.doc.undo();
+        wait(&mut st);
+        assert!(st.ocr.lines(None).is_some());
     }
 
     #[test]
