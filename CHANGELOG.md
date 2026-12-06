@@ -14,7 +14,7 @@ First public state of the project. Nothing is released yet.
 - **Tray and global hotkey (Linux):** `snipfast --daemon` runs a tray icon and a global shortcut through the desktop portal (GNOME) with a fallback description for X11; configurable key and default mode; autostart notes in the README.
 - **Screen recording (Linux, in progress):** area or full-screen H.264 MP4 through the system GStreamer (`gst-launch-1.0`, x264) started as a hardened child process, with the cursor. Microphone and system-sound capture is built in the recorder but not yet exposed in the UI. Recording stops cleanly when the GNOME session closes.
 - **Wayland and X11:** the screenshot, screen-cast and global-shortcut portals on Wayland (tested on GNOME), X11 capture and monitor layout through RandR (tested in Xephyr with Openbox).
-- **Look:** Windows 11 style main window, capture pill and editor toolbar; light and dark themes; icons from a Fluent UI System Icons subset (MIT, see `THIRD-PARTY-NOTICES.md`); own accent colour, logo and app icon.
+- **Look:** main window, floating capture toolbar and icon editor toolbar; light and dark themes; icons from a Fluent UI System Icons subset (MIT, see `THIRD-PARTY-NOTICES.md`); own accent colour, logo and app icon.
 - **Privacy:** no network code and no telemetry; no history, state files or logs except the screen-cast restore token and an empty daemon lock; `cargo deny` licence and source policy in `deny.toml`.
 - **Project files:** MIT licence, contributing guide, security policy, code of conduct, issue and pull request templates, CI (format, clippy, tests, cargo-deny; Windows clippy and check) and a draft-release workflow.
 
