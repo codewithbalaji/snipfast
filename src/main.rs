@@ -14,6 +14,8 @@ mod platform;
 #[cfg(target_os = "linux")]
 mod record;
 mod shot;
+#[allow(dead_code, unused_imports)] // wired up screen by screen
+mod ui;
 
 use eframe::egui;
 use std::io::IsTerminal;
