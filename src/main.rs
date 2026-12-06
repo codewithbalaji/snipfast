@@ -21,7 +21,8 @@ pub const EXIT_UI: u8 = 4; // UI failed to start
 
 const USAGE: &str = "usage: snip [--mode rect|window|free|full] [--delay 0..30]            main window\n       snip --capture [--return] [--mode rect|window|free|full] [--delay 0..30]\n       snip --help | --version";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
     Rect,
     Window,

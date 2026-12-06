@@ -11,6 +11,12 @@ pub struct Config {
     pub clipboard_history: bool,
     /// Linux: stop serving the clipboard after N minutes. 0 = no limit.
     pub clipboard_linger_max_mins: u32,
+    /// Daemon only (Linux): the key that starts a snip. "" = none. On Wayland GNOME only takes it as a suggestion.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub hotkey: String,
+    /// Daemon only: the mode of snips the daemon starts (hotkey, tray).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub default_mode: crate::Mode,
     /// Set by `load` when an existing file could not be used; shown in the editor status.
     #[serde(skip)]
     pub warning: Option<String>,
@@ -22,6 +28,8 @@ impl Default for Config {
             auto_copy: true,
             clipboard_history: true,
             clipboard_linger_max_mins: 0,
+            hotkey: "Super+Shift+S".into(),
+            default_mode: crate::Mode::Rect,
             warning: None,
         }
     }
@@ -95,10 +103,25 @@ mod tests {
                 auto_copy: true,
                 clipboard_history: true,
                 clipboard_linger_max_mins: 0,
+                hotkey: "Super+Shift+S".into(),
+                default_mode: crate::Mode::Rect,
                 warning: None
             }
         );
         assert_eq!(parse("").unwrap(), Config::default());
+        assert_eq!(Config::default().hotkey, "Super+Shift+S");
+    }
+
+    #[test]
+    fn daemon_keys() {
+        assert_eq!(
+            parse("default_mode = \"full\"").unwrap().default_mode,
+            crate::Mode::Full
+        );
+        assert_eq!(parse("hotkey = \"\"").unwrap().hotkey, "");
+        assert!(parse("default_mode = \"FULL\"").is_err());
+        assert!(parse("default_mode = \"bogus\"").is_err());
+        assert!(parse("hotkey = 5").is_err());
     }
 
     #[test]
@@ -118,7 +141,7 @@ mod tests {
                 auto_copy: true,
                 clipboard_history: false,
                 clipboard_linger_max_mins: 5,
-                warning: None
+                ..Config::default()
             }
         );
     }
