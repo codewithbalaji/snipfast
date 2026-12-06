@@ -2,19 +2,22 @@
 
 A personal clone of the Windows 11 Snipping Tool, as one Rust binary (eframe/egui). Target platforms: Linux (GNOME and KDE on Wayland, plus X11) and Windows 10/11.
 
-Milestone 1 (this state): `snip --capture` takes a frozen screenshot, lets you select a rectangle, a freeform shape or the whole screen, copies it to the clipboard, and opens a small preview window with Copy and Save (PNG or JPG). Tested on GNOME Wayland, single monitor. X11 capture is written but only smoke-tested. Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run. Not there yet: annotations, main window, tray, global hotkey, window snip, OCR, video.
+Milestone 2 (this state): `snip` opens a main window with New, a mode dropdown and a delay dropdown. New (or `snip --capture`) takes a frozen screenshot, lets you select a rectangle, a freeform shape or the whole screen, copies it to the clipboard, and opens the editor: pen, highlighter, eraser (removes a whole stroke), shapes (rectangle, ellipse, line, arrow), crop, undo and redo, plus Copy and Save (PNG or JPG) of the annotated image. Tested on GNOME Wayland, single monitor. X11 capture is written but only smoke-tested. Windows only compiles (`cargo check --target x86_64-pc-windows-msvc`); it has not been run. Not there yet: tray, global hotkey, window snip, OCR, video, text tool, a redaction tool.
 
 ## Build and run
 
 ```
 cargo build --release
+./target/release/snip                           # main window with New
 ./target/release/snip --capture                 # rectangle snip
 ./target/release/snip --capture --mode free     # freeform
 ./target/release/snip --capture --mode full     # whole screen, opens the preview directly
 ./target/release/snip --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
 ```
 
-`snip` with no arguments does the same as `snip --capture`. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect and Free, and Full snips the whole screen at once.
+`snip` with no `--capture` opens the main window (`snip --mode free --delay 5` preselects the dropdowns). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect and Free, and Full snips the whole screen at once. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
+
+Editor: `+ New` with the same dropdowns, Pen, Highlighter, Eraser, Shapes (colour and size for the active tool), Crop (drag a new rectangle, then Apply or Enter; Cancel or Esc leaves it; a later crop can be larger again), Undo/Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z), Save (Ctrl+S), Copy (Ctrl+C) and Ctrl+N. Copy, Save and the automatic copy always use the annotated, cropped picture. With `auto_copy` on, the clipboard follows your edits: about a second after the last change, and again when you close the window or press `+ New`. If another program has taken the clipboard in the meantime, snip does not overwrite it, and the window then asks before it closes.
 
 Needs a Rust toolchain (edition 2024) and no extra system packages to build. On GNOME or KDE Wayland a working `xdg-desktop-portal` with a Screenshot backend (xdg-desktop-portal-gnome or xdg-desktop-portal-kde) is required at run time.
 
@@ -52,20 +55,24 @@ clipboard_linger_max_mins = 0
 
 | Code | Meaning |
 |---|---|
-| 0 | done: the preview was reached and closed, or `--help` / `--version` |
-| 1 | cancelled: Esc, close or Alt+F4 in the overlay, or the portal reported Cancelled |
+| 0 | done: the editor was reached and closed, the main window was closed or started a snip, or `--help` / `--version` |
+| 1 | cancelled: Esc, close or Alt+F4 in the overlay, or the portal reported Cancelled (with `--return` the main window is started first) |
 | 2 | usage error (bad arguments, message on stderr) |
-| 3 | capture failed (no portal, permission denied, X11 error, Windows capture error) |
+| 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), or the main window could not start the snip |
 | 4 | the window could not start (for example no GPU or GL) |
 
-On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel.
+On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
 
 ## Privacy notes
 
 - **No network.** There are no network libraries in the dependency tree (checked with `cargo tree --all-features --target all -e normal,build` and a grep for common HTTP/TLS crates). Nothing is uploaded and nothing phones home.
 - **Portal temp file.** On Wayland the screenshot portal writes the capture to a file (on GNOME in `~/Pictures/Screenshots`). snip reads it and deletes it at once, whether or not the read worked, and only if it is a regular file modified just now. If that folder is synced by a cloud client, the file can exist for a moment before it is deleted. The path and mode that KDE uses are not verified.
 - **Clipboard history.** By default a copy goes into the clipboard like any other image, so clipboard managers and Windows clipboard history (Win+V) may keep it. Set `clipboard_history = false` to ask them not to. This is a request that cooperating tools honour. On Linux it sets the `x-kde-passwordManagerHint` marker; whether GNOME's XWayland bridge passes it on is not verified. On Windows it covers local history only. Windows cloud clipboard sync is always excluded.
-- **A lingering process holds the image.** On Linux the clipboard content belongs to the process that set it. After you close the window, `snip` stays alive without a window and keeps serving the image until another app copies something (it then exits by itself). Until then the image stays in that process's memory. At most one such process exists, because the next snip replaces the previous one. Set `clipboard_linger_max_mins` to make it give up after N minutes; the clipboard is then empty. If you copied something else before closing the window, snip exits at once and does not touch your clipboard.
+- **Edits do not remove the original from clipboard history.** The first auto-copy puts the unedited snip on the clipboard, and a clipboard manager may keep it. Later automatic copies while you edit ask managers not to keep them; the final state (on close or New) and an explicit Copy follow your `clipboard_history` setting. For sensitive snips set `auto_copy = false` and/or `clipboard_history = false`.
+- **Annotations do not redact.** The highlighter is see-through and shapes are outlines; the pixels underneath are still in the saved and copied image. Crop the content out instead. After cropping sensitive content, wait for "Copied" or press Copy before pasting; for sensitive snips prefer Save. (A very large older copy that is still being written when a newer one starts could win; this is rare and not fixed.)
+- **`+ New` keeps the previous process.** After `+ New` the editor window is gone but, if its image is still on the clipboard, that process keeps serving it until the new snip copies something (or `clipboard_linger_max_mins`). If you cancel the new snip with Esc it stays until you copy something else. `snip` does not track clipboard ownership on Windows yet (the automatic re-copy at close can overwrite something you copied elsewhere during editing); a proper check comes with the Windows pass.
+- **Activation token.** To give the new window keyboard focus, `+ New` asks the desktop for a one-time activation token and passes it to the new process in `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`. It is used once, never printed or stored, and removed from every other child's environment.
+- **A lingering process holds the image.** On Linux the clipboard content belongs to the process that set it. After you close the window, `snip` stays alive without a window and keeps serving the image until another app copies something (it then exits by itself). Until then the image stays in that process's memory. Normally one such process exists, because the next snip replaces the previous one (see `+ New` above for the exception). Set `clipboard_linger_max_mins` to make it give up after N minutes; the clipboard is then empty. If you copied something else before closing the window, snip exits at once and does not touch your clipboard.
 - **Saving.** Files are written to a temporary name in the target folder and then renamed over the target, with mode 0644 for a new file (an existing file keeps its mode). If you type a name without extension, `.png` is added, and an existing file of that name is never overwritten.
 - **No persistence.** snip keeps no history, no state files and no logs. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content or tokens.
 
