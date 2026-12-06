@@ -1,4 +1,6 @@
 mod app;
+#[cfg(target_os = "linux")]
+mod child;
 mod clip;
 mod config;
 #[cfg(target_os = "linux")]
