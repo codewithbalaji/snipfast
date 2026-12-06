@@ -76,12 +76,14 @@ fn add_polyline(pb: &mut PathBuilder, pts: &[[f32; 2]]) {
 }
 
 /// `rendered` cropped to the doc's last active crop (clamped to the image), or a copy of it.
+/// A crop fully outside the image (cannot happen today) gives a 1x1 transparent image, never the uncropped one.
 pub fn flatten(doc: &Doc, rendered: &RgbaImage) -> RgbaImage {
     let (iw, ih) = rendered.dimensions();
     let Some(c) = doc.crop() else { return rendered.clone() };
     let (x1, y1) = ((c.x + c.w).min(iw), (c.y + c.h).min(ih));
+    debug_assert!(c.x < x1 && c.y < y1, "crop outside the image");
     if c.x >= x1 || c.y >= y1 {
-        return rendered.clone();
+        return RgbaImage::new(1, 1);
     }
     imageops::crop_imm(rendered, c.x, c.y, x1 - c.x, y1 - c.y).to_image()
 }
@@ -275,11 +277,18 @@ mod tests {
         let mut d = opaque_doc();
         d.push(Op::Crop(PxRect { x: 90, y: 70, w: 50, h: 50 }));
         assert_eq!(flatten(&d, &render(&d)).dimensions(), (10, 10));
-        d.push(Op::Crop(PxRect { x: 200, y: 0, w: 5, h: 5 }));
-        assert_eq!(flatten(&d, &render(&d)).dimensions(), (100, 80), "fully outside: whole image");
     }
 
-    /// Run with `cargo test --release render_timing -- --ignored --nocapture`.
+    /// Debug builds assert; release builds must not fall back to the uncropped image (privacy).
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "crop outside the image"))]
+    fn flatten_never_returns_the_uncropped_image_for_an_outside_crop() {
+        let mut d = opaque_doc();
+        d.push(Op::Crop(PxRect { x: 200, y: 0, w: 5, h: 5 }));
+        assert_eq!(flatten(&d, &render(&d)).as_raw(), &[0, 0, 0, 0], "1x1 transparent");
+    }
+
+    /// Run with `cargo test --release render_timing -- --ignored --nocapture` (both cases below).
     #[test]
     #[ignore]
     fn render_timing() {
@@ -294,5 +303,22 @@ mod tests {
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         eprintln!("render_timing: 1920x1080, 50 strokes x 200 points: {ms:.1} ms");
         assert_eq!(img.dimensions(), (1920, 1080));
+    }
+
+    /// A realistic 4K session: about 10 strokes of about 50 points each.
+    #[test]
+    #[ignore]
+    fn render_timing_4k() {
+        let base = RgbaImage::from_fn(3840, 2160, |x, y| Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255]));
+        let mut d = Doc::new(base);
+        for i in 0..10 {
+            let pts = (0..50).map(|j| [(i * 300 + j * 40) as f32 % 3800.0, (j * 25 + i * 90) as f32 % 2100.0]).collect();
+            d.push(Op::Stroke { pts, color: RED, width: 4.0 });
+        }
+        let t = std::time::Instant::now();
+        let img = render(&d);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("render_timing_4k: 3840x2160, 10 strokes x 50 points: {ms:.1} ms");
+        assert_eq!(img.dimensions(), (3840, 2160));
     }
 }
