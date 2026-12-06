@@ -52,7 +52,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
         .map_err(|e| fail(format!("X11 capture failed: {e}")))?
         .reply()
         .map_err(|e| fail(format!("X11 capture failed: {e}")))?;
-    let image = bgrx_to_rgba(&reply.data, w as u32, h as u32)
+    let image = bgrx_to_rgba(reply.data, w as u32, h as u32)
         .ok_or_else(|| fail("X11 returned an image of unexpected size"))?;
 
     // winit's monitor order (CRTC walk); any failure -> one rect for the whole root.
@@ -334,15 +334,15 @@ fn list_windows(conn: &impl Connection, root: Window, img: (u32, u32)) -> Vec<Px
 
 /// Z_PIXMAP, 32 bpp, LSB-first, masks R=0xff0000 G=0xff00 B=0xff -> RGBA with alpha 255.
 /// None if `data` is not exactly w*h*4 bytes.
-pub fn bgrx_to_rgba(data: &[u8], w: u32, h: u32) -> Option<RgbaImage> {
+/// Converts in place: the reply buffer becomes the image, no second full-size buffer.
+pub fn bgrx_to_rgba(mut data: Vec<u8>, w: u32, h: u32) -> Option<RgbaImage> {
     if data.len() as u64 != w as u64 * h as u64 * 4 {
         return None;
     }
-    let mut buf = Vec::with_capacity(data.len());
-    for &[b, g, r, _] in data.as_chunks::<4>().0 {
-        buf.extend_from_slice(&[r, g, b, 255]);
+    for px in data.as_chunks_mut::<4>().0 {
+        *px = [px[2], px[1], px[0], 255];
     }
-    RgbaImage::from_raw(w, h, buf)
+    RgbaImage::from_raw(w, h, data)
 }
 
 #[cfg(test)]
@@ -352,15 +352,15 @@ mod tests {
     #[test]
     fn converts_bgrx_and_forces_opaque() {
         // 2x1: B=1 G=2 R=3 X=0, then B=10 G=20 R=30 X=7
-        let img = bgrx_to_rgba(&[1, 2, 3, 0, 10, 20, 30, 7], 2, 1).unwrap();
+        let img = bgrx_to_rgba(vec![1, 2, 3, 0, 10, 20, 30, 7], 2, 1).unwrap();
         assert_eq!(img.as_raw(), &[3, 2, 1, 255, 30, 20, 10, 255]);
     }
 
     #[test]
     fn rejects_wrong_length() {
-        assert!(bgrx_to_rgba(&[0; 7], 2, 1).is_none());
-        assert!(bgrx_to_rgba(&[0; 12], 2, 1).is_none());
-        assert!(bgrx_to_rgba(&[], 0, 0).is_some());
+        assert!(bgrx_to_rgba(vec![0; 7], 2, 1).is_none());
+        assert!(bgrx_to_rgba(vec![0; 12], 2, 1).is_none());
+        assert!(bgrx_to_rgba(vec![], 0, 0).is_some());
     }
 
     #[test]
