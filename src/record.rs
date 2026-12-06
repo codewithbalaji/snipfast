@@ -34,6 +34,8 @@ const PW_CONVERT: &str = "videoconvert chroma-mode=none dither=none matrix-mode=
 const QUEUE: &str = "queue";
 const INSTALL: &str = "Recording needs: sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly";
 pub const CANCELLED: &str = "Recording cancelled";
+const NO_RUNTIME: &str =
+    "Sound needs XDG_RUNTIME_DIR to be a private folder owned by you (mode 0700)";
 const MISMATCH: &str = "Share the screen that has the selected area, then try again";
 /// `gst-inspect-1.0` without arguments prints about 67 KB.
 const LISTING_MAX: usize = 256 << 10;
@@ -251,7 +253,6 @@ fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
 }
 
 /// Is the portal's stream the monitor we cut from?
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shared {
     Yes,
@@ -265,7 +266,6 @@ enum Shared {
 /// scale `mon.w / size.w` must land within 2 px of it; a mixed-scale layout can fail that check, which refuses (fails
 /// closed), and a logical origin that is not the top-left corner is not verified either. Without a position only the
 /// aspect is known: that is `Yes` only if no other monitor has the same aspect.
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 fn position_matches(
     pos: Option<(i32, i32)>,
     size: (i32, i32),
@@ -292,7 +292,6 @@ fn position_matches(
     }
 }
 
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Next {
     /// Record and keep the restore token.
@@ -304,7 +303,6 @@ enum Next {
     Refuse,
 }
 
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 fn next_step(check: Shared, token_used: bool) -> Next {
     match (check, token_used) {
         (Shared::Yes, _) => Next::Store,
@@ -343,7 +341,6 @@ pub fn bar_place(area: PxRect, mon: MonRect, bar: (u32, u32)) -> (u32, u32, bool
 /// The child's only environment variable when audio is on: libpulse finds `pulse/native` through it. Absolute, a
 /// directory, ours and closed to group and others, else None (the caller refuses audio). Same rule as the daemon's
 /// private `runtime_dir_ok`.
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 fn audio_env(rt: Option<OsString>, uid: u32) -> Option<(&'static str, OsString)> {
     rt.filter(|d| {
         let d = Path::new(d);
@@ -449,7 +446,6 @@ fn token_path(
 }
 
 /// The pre-M6.1 single token: it may name any monitor, so it is never used again and is deleted.
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 fn old_token_path(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     Some(snip_state_dir(state, home)?.join("screencast.token"))
 }
@@ -462,7 +458,6 @@ fn env_token_path(mon_index: usize) -> Option<PathBuf> {
     )
 }
 
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
     if let Some(p) = old_token_path(state, home) {
         let _ = fs::remove_file(p); // a symlink is removed itself, never its target
@@ -591,6 +586,11 @@ impl Recorder {
             self.exit = Some(s);
             self.cast = None;
         }
+        // GNOME's stop ends only the video branch (on-disconnect=eos); a running audio branch would keep the file
+        // open and record headless, so the closed session stops the whole child the way our Stop does.
+        if self.exit.is_none() && self.cast.as_ref().is_some_and(|c| c.closed.load(SeqCst)) {
+            self.stop();
+        }
         self.exit
     }
 
@@ -639,6 +639,7 @@ struct Job {
     path: PathBuf,
     /// ".mp4" was appended to the typed name: the file must not exist yet.
     appended: bool,
+    audio: Audio,
     cancel: Arc<AtomicBool>,
 }
 
@@ -673,42 +674,74 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .ok_or(INSTALL)?;
     let has = |n: &str| has_element(&listing, n);
-    if needed_elements(job.src, Audio::default())
-        .iter()
-        .any(|n| !has(n))
-    {
+    if needed_elements(job.src, job.audio).iter().any(|n| !has(n)) {
         return Err(INSTALL.into());
     }
     if !has("x264enc") {
         return Err(NO_X264.into());
     }
-    // 2. Wayland: the portal (the GNOME picker on first use), then the stream must be the screen we cut from.
+    // Audio needs the checked runtime dir for libpulse; without it, refuse before any portal call.
+    let rt = match job.audio.any() {
+        true => Some(audio_env(std::env::var_os("XDG_RUNTIME_DIR"), uid).ok_or(NO_RUNTIME)?),
+        false => None,
+    };
+    // 2. Wayland: the portal (the GNOME picker on first use), then the stream must be the screen we cut from. A
+    // token grants one monitor, so it is per monitor, and it is trusted only when the position says which one.
     let (mut src, mut cast) = (job.src, None);
     if matches!(job.src, Source::Wayland { .. }) {
-        let tp = env_token_path(0); // TODO(next commit): the monitor index
-        let token = tp.as_deref().and_then(read_token);
-        let c = crate::platform::screencast(token.as_deref(), false).map_err(|e| match e {
+        remove_old_token(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"));
+        let all = crate::platform::x11_monitors().map_err(|e| match e {
             crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
             crate::platform::CaptureError::Failed(m) => m,
         })?;
-        if !aspect_matches(c.size, job.mon) {
-            if let Some(p) = &tp {
+        // Without a matching monitor there is no file to name: no token is read or stored.
+        let tp = all
+            .iter()
+            .position(|m| *m == job.mon)
+            .and_then(env_token_path);
+        let mut token = tp.as_deref().and_then(read_token);
+        let drop_token = |tp: &Option<PathBuf>| {
+            if let Some(p) = tp {
                 let _ = fs::remove_file(p);
             }
-            return Err(MISMATCH.into());
-        }
-        if let (Some(p), Some(t)) = (&tp, &c.token) {
+        };
+        let (c, store) = loop {
+            let c = crate::platform::screencast(token.as_deref(), job.audio.any()).map_err(
+                |e| match e {
+                    crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
+                    crate::platform::CaptureError::Failed(m) => m,
+                },
+            )?;
+            match next_step(
+                position_matches(c.pos, c.size, job.mon, &all),
+                token.is_some(),
+            ) {
+                Next::Store => break (c, true),
+                Next::RecordUnstored => break (c, false),
+                Next::AskAgain => {
+                    drop(c); // closes this session before the next one opens
+                    drop_token(&tp);
+                    token = None;
+                }
+                Next::Refuse => {
+                    drop_token(&tp);
+                    return Err(MISMATCH.into());
+                }
+            }
+        };
+        if let (true, Some(p), Some(t)) = (store, &tp, &c.token) {
             let _ = write_token(p, t);
         }
         src = Source::Wayland { node: c.node };
         cast = Some(c);
     }
-    // 3. Last chance to cancel; nothing has been opened yet.
-    if job.cancel.load(SeqCst) {
+    // 3. Last chance to cancel (the window was closed, or GNOME's stop came while the picker was open); nothing has
+    // been opened yet.
+    if job.cancel.load(SeqCst) || cast.as_ref().is_some_and(|c| c.closed.load(SeqCst)) {
         return Err(CANCELLED.into());
     }
-    let toks = pipeline(src, job.rect, job.mon, Audio::default())
-        .ok_or("The selected area is too small")?;
+    let toks =
+        pipeline(src, job.rect, job.mon, job.audio).ok_or("The selected area is too small")?;
     let out = open_output(&job.path, job.appended)?;
     let keep = out.try_clone().map_err(|e| {
         empty_cleanup(&out, &job.path);
@@ -728,6 +761,9 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
         .stdin(stdin)
         .stdout(Stdio::from(out))
         .stderr(Stdio::inherit());
+    if let Some((k, v)) = rt {
+        cmd.env(k, v); // the only variable the child gets for audio
+    }
     if src == Source::X11 {
         cmd.envs(x11_env(
             std::env::var_os("DISPLAY"),
@@ -909,6 +945,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                     mon: r.2,
                     path: r.0.clone(),
                     appended: r.3,
+                    audio: Audio::default(), // the bar sets it (UI step)
                     cancel: cancel.clone(),
                 });
                 RecState::Starting {
@@ -1675,6 +1712,12 @@ mod tests {
     // ---- integration: the real setpriv + gst-launch, videotestsrc as the screen ----
 
     fn have_tools() -> bool {
+        have_tools_for(NO_AUDIO)
+    }
+
+    /// The real setpriv + gst-launch and every element of the test pipeline; with audio also a private
+    /// `XDG_RUNTIME_DIR` (the same refusal as launch).
+    fn have_tools_for(a: Audio) -> bool {
         let uid = child::my_uid().unwrap();
         let dirs = child::search_dirs(std::env::var_os("PATH").as_deref());
         let ok = ["setpriv", "gst-launch-1.0", "gst-inspect-1.0"]
@@ -1684,30 +1727,32 @@ mod tests {
                 .and_then(|p| child::capture(Command::new(p), LISTING_MAX, LISTING_TIMEOUT))
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .is_some_and(|l| {
-                    [
-                        "videotestsrc",
-                        "x264enc",
-                        "videoconvert",
-                        "h264parse",
-                        "mp4mux",
-                        "fdsink",
-                    ]
-                    .iter()
-                    .all(|n| has_element(&l, n))
+                    let mut need = needed_elements(Source::Test, a);
+                    need.push("x264enc");
+                    need.iter().all(|n| has_element(&l, n))
                 });
         if !ok {
-            eprintln!("skipped: gst-launch, setpriv or x264enc is missing");
+            eprintln!("skipped: gst-launch, setpriv or an element (x264enc, audio) is missing");
         }
-        ok
+        let rt = !a.any() || audio_env(std::env::var_os("XDG_RUNTIME_DIR"), uid).is_some();
+        if !rt {
+            eprintln!("skipped: XDG_RUNTIME_DIR is not a private folder of ours");
+        }
+        ok && rt
     }
 
     fn start_test(path: &Path) -> Recorder {
+        start_with(path, NO_AUDIO)
+    }
+
+    fn start_with(path: &Path, audio: Audio) -> Recorder {
         let rx = start_job(Job {
             src: Source::Test,
             rect: r(0, 0, 320, 240),
             mon: m(0, 0, 320, 240),
             path: path.to_path_buf(),
             appended: false,
+            audio,
             cancel: Arc::new(AtomicBool::new(false)),
         });
         rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
@@ -1755,6 +1800,31 @@ mod tests {
         f()
     }
 
+    /// Box types inside the top-level moov: one `trak` per stream.
+    fn moov_children(p: &Path) -> Vec<String> {
+        let b = fs::read(p).unwrap();
+        let (mut i, mut out) = (0usize, vec![]);
+        while i + 8 <= b.len() {
+            let size = u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+            if &b[i + 4..i + 8] == b"moov" {
+                let (mut j, end) = (i + 8, (i + size).min(b.len()));
+                while j + 8 <= end {
+                    let s = u32::from_be_bytes(b[j..j + 4].try_into().unwrap()) as usize;
+                    out.push(String::from_utf8_lossy(&b[j + 4..j + 8]).into_owned());
+                    if s < 8 {
+                        break;
+                    }
+                    j += s;
+                }
+            }
+            if size < 8 {
+                break;
+            }
+            i += size;
+        }
+        out
+    }
+
     /// A finished recording is a plain MP4: moov after mdat, no fragments.
     fn assert_plain_mp4(p: &Path) {
         let b = boxes(p);
@@ -1783,6 +1853,80 @@ mod tests {
         assert_plain_mp4(&f);
         drop(rec);
         assert!(f.exists(), "a finished file must survive the drop");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn audio_test_source_stop_finalises() {
+        for (tag, audio) in [("mic", MIC), ("sys", SYS), ("both", BOTH)] {
+            if !have_tools_for(audio) {
+                return;
+            }
+            let d = tmp(&format!("aud-{tag}"));
+            let f = d.join("t.mp4");
+            let mut rec = start_with(&f, audio);
+            assert!(wait_until(5, || rec.bytes() > 0), "{tag}: no first byte");
+            thread::sleep(Duration::from_secs(1));
+            let t = Instant::now();
+            rec.stop();
+            let st = wait_exit(&mut rec, 3).unwrap_or_else(|| panic!("{tag}: no exit in 3 s"));
+            assert!(
+                st.success() && t.elapsed() < Duration::from_secs(3),
+                "{tag}: {st:?}"
+            );
+            assert_plain_mp4(&f);
+            let tracks = moov_children(&f).iter().filter(|b| *b == "trak").count();
+            assert_eq!(tracks, 2, "{tag}: video and audio tracks");
+            drop(rec);
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn audio_env_reaches_the_child_only_when_asked() {
+        if !have_tools_for(MIC) {
+            return;
+        }
+        let d = tmp("audenv");
+        let rt = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
+        for (audio, want) in [
+            (MIC, format!("XDG_RUNTIME_DIR={}\0", rt.to_string_lossy())),
+            (NO_AUDIO, String::new()),
+        ] {
+            let f = d.join(format!("t{}.mp4", audio.mic as u8));
+            let mut rec = start_with(&f, audio);
+            let pid = rec.pid();
+            assert!(wait_until(5, || rec.bytes() > 0), "no first byte");
+            assert_eq!(
+                fs::read(format!("/proc/{pid}/environ")).unwrap(),
+                want.as_bytes(),
+                "environment with {audio:?}"
+            );
+            rec.stop();
+            wait_exit(&mut rec, 3);
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn audio_stop_immediately_and_drop() {
+        if !have_tools_for(BOTH) {
+            return;
+        }
+        let d = tmp("audnow");
+        let mut rec = start_with(&d.join("a.mp4"), BOTH);
+        rec.stop(); // R1 regression, with audio: no orphan, a finished file or an empty one
+        let st = wait_exit(&mut rec, 3).expect("did not exit within 3 s");
+        assert!(st.success() || rec.bytes() == 0, "{st:?}");
+        drop(rec);
+        let f = d.join("b.mp4");
+        let rec = start_with(&f, BOTH);
+        assert!(wait_until(5, || rec.bytes() > 0), "no first byte");
+        thread::sleep(Duration::from_millis(500));
+        let pid = rec.pid();
+        drop(rec); // stops, waits for the exit, reaps
+        assert!(gone(pid));
+        assert_plain_mp4(&f);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1881,7 +2025,12 @@ mod tests {
         let Some(out) = std::env::var_os("SNIP_REC_HELPER_OUT") else {
             return;
         };
-        let rec = start_test(Path::new(&out));
+        let audio = if std::env::var_os("SNIP_REC_HELPER_AUDIO").is_some() {
+            BOTH
+        } else {
+            NO_AUDIO
+        };
+        let rec = start_with(Path::new(&out), audio);
         println!("GST_PID {}", rec.pid());
         thread::sleep(Duration::from_secs(120));
         drop(rec);
@@ -1898,11 +2047,20 @@ mod tests {
 
     #[test]
     fn kill9_finalises() {
+        kill9_case(false);
+    }
+
+    #[test]
+    fn kill9_finalises_with_audio() {
+        kill9_case(true);
+    }
+
+    fn kill9_case(audio: bool) {
         use std::io::{BufRead, BufReader};
-        if !have_tools() {
+        if !have_tools_for(if audio { BOTH } else { NO_AUDIO }) {
             return;
         }
-        let d = tmp("kill9");
+        let d = tmp(if audio { "kill9a" } else { "kill9" });
         let f = d.join("t.mp4");
         let mut helper = KillOnDrop(
             Command::new(std::env::current_exe().unwrap())
@@ -1913,6 +2071,7 @@ mod tests {
                     "--test-threads=1",
                 ])
                 .env("SNIP_REC_HELPER_OUT", &f)
+                .envs(audio.then_some(("SNIP_REC_HELPER_AUDIO", "1")))
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),

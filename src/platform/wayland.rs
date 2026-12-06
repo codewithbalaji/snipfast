@@ -133,7 +133,6 @@ pub struct Cast {
     watch: Option<Watch>,
     /// Set when the portal reports the session closed (GNOME's stop). The video branch then ends by itself, but a
     /// running audio branch would not: the recorder must stop the child.
-    #[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
     pub closed: Arc<AtomicBool>,
     /// The PipeWire remote for the child's stdin. `take()` it for the spawn.
     pub fd: Option<OwnedFd>,
@@ -141,7 +140,6 @@ pub struct Cast {
     /// The stream's size in compositor-logical px (not the physical frame size).
     pub size: (i32, i32),
     /// The stream's position in compositor-logical px, if the portal reports it.
-    #[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
     pub pos: Option<(i32, i32)>,
     /// Restore token for the next recording; None when the host app could not be registered (no stable app id).
     pub token: Option<String>,

@@ -84,7 +84,6 @@ fn monitor_rects(conn: &impl Connection, root: Window, size: (u16, u16)) -> Vec<
 
 /// The monitors in X px (RandR, winit's order), without grabbing the screen: the video overlay and the recorder use
 /// them. On a Wayland session this is XWayland's view.
-#[allow(dead_code)] // WIRED-IN-RECORDER-COMMIT
 pub fn monitors() -> Result<Vec<MonRect>, CaptureError> {
     let (conn, screen_num) = x11rb::connect(None).map_err(|e| {
         fail(format!(
