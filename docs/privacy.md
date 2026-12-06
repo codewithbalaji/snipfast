@@ -10,7 +10,7 @@ The Source code and author links in About open your web browser (`xdg-open` on L
 
 ## No persistence
 
-SnipFast keeps no history, no logs and no state files, except an empty daemon lock and, on GNOME Wayland, the screen-cast restore token. stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content, recognised text, file paths or tokens.
+SnipFast keeps no history, no logs and no state files, except an empty daemon lock and, on GNOME Wayland, the screen-cast restore token and the one-word permission-card choice (`onboarding`: `seen` or `never`, in `~/.local/state/snipfast`). stderr only has status lines (selection size, warnings, errors); it never contains image data, clipboard content, recognised text, file paths or tokens.
 
 ## Clipboard
 
@@ -41,6 +41,10 @@ GStreamer still loads plugins from your own `~/.local/share/gstreamer-1.0/plugin
 - **Window list (X11, Windows).** Window rectangles are read once at capture time and used only to highlight and cut from the frozen screenshot. No titles, names or process ids are read, stored or printed. xcap (Windows) reads such data internally while it lists windows, but SnipFast never asks for it.
 - **Activation token.** To give the new window keyboard focus, `+ New` asks the desktop for a one-time activation token and passes it to the new process in `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`. It is used once, never printed or stored, and removed from every other child's environment.
 - **Saving.** See the [guide](guide.md#saving): atomic rename, no overwrite of an existing name.
+
+## Screenshot permission
+
+On your click, SnipFast sets or removes its own entry in the desktop permission store (table `screenshot`, app `io.github.codewithbalaji.SnipFast`; not under Flatpak). It reads that entry only when a snip was refused, when the permission card is open, or at start of the main window while no `onboarding` choice exists. The choice file only decides which card is shown; it never causes a write. The entry stays until you remove it, also after you uninstall SnipFast. Commands: [daemon.md](daemon.md#one-time-setup-on-gnome-wayland).
 
 ## Daemon
 

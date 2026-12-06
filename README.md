@@ -46,7 +46,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 |---|---|
 | **Debian and Ubuntu** | Download the `.deb` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and run `sudo apt install ./snipfast_<version>_amd64.deb`. It installs a ready `.desktop` file and icon. |
 | **Other Linux** | Download the `.tar.gz` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases), unpack it and run `snipfast`. Keep the binary somewhere only you can write, for example `~/.local/bin`. |
-| **From source** | Install Rust 1.85 or newer, then run `cargo build --release`. The binary is `target/release/snipfast`. No system `-dev` packages are needed to build. |
+| **From source** | Install Rust 1.95 or newer, then run `cargo build --release`. The binary is `target/release/snipfast`. No system `-dev` packages are needed to build. |
 
 Packages SnipFast uses at run time. Both are optional, and a missing one only turns off its feature:
 
@@ -57,7 +57,7 @@ Packages SnipFast uses at run time. Both are optional, and a missing one only tu
 
 On Wayland you need a working `xdg-desktop-portal` with a Screenshot backend (xdg-desktop-portal-gnome or xdg-desktop-portal-kde). Tested on GNOME 50 and on X11 only; KDE is not checked.
 
-**GNOME, one-time step:** if you start SnipFast from the app grid or the daemon, GNOME needs a one-time screenshot permission for the app. See [Tray, hotkey and autostart](docs/daemon.md#one-time-setup-on-gnome-wayland).
+**GNOME, one-time step:** the first time, SnipFast asks for screenshot permission; click Allow. Details and the manual command: [Tray, hotkey and autostart](docs/daemon.md#one-time-setup-on-gnome-wayland).
 
 ## Quick start
 

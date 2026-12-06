@@ -63,7 +63,7 @@ Files are written to a temporary name in the target folder and then renamed over
 
 ## Build from source
 
-You need a Rust toolchain (edition 2024, Rust 1.85 or newer). No system `-dev` packages are needed to build: Wayland, xkbcommon and OpenGL are loaded at run time.
+You need a Rust toolchain (edition 2024, Rust 1.95 or newer). No system `-dev` packages are needed to build: Wayland, xkbcommon and OpenGL are loaded at run time.
 
 ```
 cargo build --release
