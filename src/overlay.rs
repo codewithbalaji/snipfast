@@ -4,6 +4,7 @@ use crate::Mode;
 use crate::shot::{
     MonRect, PxRect, Selection, Shot, full_rect, rect_from_drag, tex_image, tex_limit, window_at,
 };
+use crate::ui;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind,
@@ -20,6 +21,8 @@ pub enum OverlayResult {
     },
     /// Window clicked on a platform that cannot list windows (Wayland): hand off to GNOME's picker.
     WindowPortal,
+    /// The photo/video toggle: restart the capture in this mode (Rect for photo, Video).
+    Switch(Mode),
 }
 
 enum Drag {
@@ -251,7 +254,8 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     let view = ctx.content_rect();
     let ppp = ctx.pixels_per_point();
     let mon = st.mons[i];
-    let esc = ctx.input(|inp| inp.key_pressed(Key::Escape));
+    // Esc closes an open menu first (egui does that); it ends the snip only when no menu is open.
+    let esc = ctx.input(|inp| inp.key_pressed(Key::Escape)) && !egui::Popup::is_any_open(&ctx);
     let painter = ctx.layer_painter(egui::LayerId::background());
 
     let size = ctx.input(|inp| inp.viewport().monitor_size);
@@ -371,41 +375,78 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
         None => {}
     }
 
-    let (mut full, mut close, mut portal) = (false, false, false);
+    let (mut full, mut close, mut portal, mut switch) = (false, false, false, None);
     if i == 0 {
         egui::Area::new(Id::unique(egui::IdSalt::new("toolbar")))
             .anchor(Align2::CENTER_TOP, [0.0, 16.0])
             .order(egui::Order::Foreground)
             .show(&ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if st.mode == Mode::Video {
-                            // Recording: drag an area, or Full for this (the first) monitor.
-                            ui.label("Video");
-                            full = ui.button("Full").clicked();
-                            ui.separator();
-                            close = ui.button("Close").clicked();
-                            return;
+                ui::pill(ui, |ui| {
+                    let video = st.mode == Mode::Video;
+                    let mut sel = usize::from(video);
+                    let video_ok = cfg!(target_os = "linux");
+                    if ui::segmented(
+                        ui,
+                        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", video_ok)],
+                        &mut sel,
+                    ) {
+                        switch = Some(if sel == 1 { Mode::Video } else { Mode::Rect });
+                    }
+                    let icon = match st.mode {
+                        Mode::Window => ui::WINDOW,
+                        Mode::Free => ui::FREE,
+                        Mode::Full => ui::FULL,
+                        Mode::Rect | Mode::Video => ui::RECT,
+                    };
+                    ui::dropdown_button(ui, "shape", icon, "Snipping mode", |ui| {
+                        // Recording: drag an area, or Screen for this (the first) monitor.
+                        let (rect_label, full_label) = if video {
+                            ("Area", "Screen")
+                        } else {
+                            ("Rectangle", "Full screen")
+                        };
+                        if ui::menu_item(
+                            ui,
+                            Some(ui::RECT),
+                            rect_label,
+                            st.mode != Mode::Window && st.mode != Mode::Free,
+                        )
+                        .clicked()
+                            && !video
+                        {
+                            st.mode = Mode::Rect;
                         }
-                        ui.selectable_value(&mut st.mode, Mode::Rect, "Rect");
-                        if st.window_ok {
-                            let mut r = ui.selectable_label(st.mode == Mode::Window, "Window");
-                            if crate::platform::wayland() {
-                                r = r.on_hover_text(crate::home::WAYLAND_WINDOW_NOTE);
-                            }
-                            if r.clicked() {
-                                if shot.windows.is_none() {
-                                    portal = true; // cannot list windows here: GNOME's picker does it
-                                } else {
-                                    st.mode = Mode::Window;
+                        if !video {
+                            if st.window_ok {
+                                let mut r = ui::menu_item(
+                                    ui,
+                                    Some(ui::WINDOW),
+                                    "Window",
+                                    st.mode == Mode::Window,
+                                );
+                                if crate::platform::wayland() {
+                                    r = r.on_hover_text(crate::home::WAYLAND_WINDOW_NOTE);
+                                }
+                                if r.clicked() {
+                                    if shot.windows.is_none() {
+                                        portal = true; // cannot list windows here: GNOME's picker does it
+                                    } else {
+                                        st.mode = Mode::Window;
+                                    }
                                 }
                             }
+                            if ui::menu_item(ui, Some(ui::FREE), "Freeform", st.mode == Mode::Free)
+                                .clicked()
+                            {
+                                st.mode = Mode::Free;
+                            }
                         }
-                        ui.selectable_value(&mut st.mode, Mode::Free, "Free");
-                        full = ui.button("Full").clicked();
-                        ui.separator();
-                        close = ui.button("Close").clicked();
+                        if ui::menu_item(ui, Some(ui::FULL), full_label, false).clicked() {
+                            full = true;
+                        }
                     });
+                    ui::separator(ui);
+                    close = ui::icon_button(ui, ui::DISMISS, "Close (Esc)").clicked();
                 });
             });
     }
@@ -415,6 +456,9 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     }
     if portal {
         return OverlayResult::WindowPortal;
+    }
+    if let Some(m) = switch {
+        return OverlayResult::Switch(m);
     }
     if full {
         return OverlayResult::Done {

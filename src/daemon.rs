@@ -69,6 +69,26 @@ impl Hotkey {
         s
     }
 
+    /// The pieces to show on screen, Super first as on Windows: `["Super", "Shift", "S"]`.
+    pub fn label_parts(&self) -> Vec<String> {
+        let mut v: Vec<String> = [
+            (self.sup, "Super"),
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, n)| n.to_string())
+        .collect();
+        v.push(match self.key {
+            Key::Char(c) => c.to_ascii_uppercase().to_string(),
+            Key::F(n) => format!("F{n}"),
+            Key::Print => "Print Screen".to_string(),
+        });
+        v
+    }
+
     /// X11 keysym: Latin-1 letters and digits are their ASCII value.
     pub fn keysym(&self) -> u32 {
         match self.key {
@@ -127,6 +147,20 @@ pub fn parse_hotkey(s: &str) -> Result<Option<Hotkey>, &'static str> {
         sup,
         key,
     }))
+}
+
+/// What the main window's hint shows for the config value: the daemon's own fallbacks (invalid -> the default),
+/// and Ctrl+N (the window's own shortcut) when there is no hotkey.
+pub fn hint_parts(hotkey: &str) -> Vec<String> {
+    match parse_hotkey(hotkey) {
+        Ok(Some(h)) => h.label_parts(),
+        Ok(None) => vec!["Ctrl".into(), "N".into()],
+        Err(_) => parse_hotkey(DEFAULT_HOTKEY)
+            .ok()
+            .flatten()
+            .map(|h| h.label_parts())
+            .unwrap_or_default(),
+    }
 }
 
 fn parse_key(k: &str) -> Result<Key, &'static str> {
@@ -567,6 +601,25 @@ mod tests {
     }
     fn hk(s: &str) -> Hotkey {
         parse_hotkey(s).unwrap().unwrap()
+    }
+
+    #[test]
+    fn hint_parts_follow_the_daemon_rules() {
+        let p = |s: &str| hint_parts(s).join("+");
+        assert_eq!(
+            p("Super+Shift+S"),
+            "Super+Shift+S",
+            "Super first, then Ctrl, Alt, Shift"
+        );
+        assert_eq!(p("ctrl+alt+F5"), "Ctrl+Alt+F5");
+        assert_eq!(p("print"), "Print Screen");
+        assert_eq!(
+            p("S"),
+            "Super+Shift+S",
+            "invalid: the default the daemon falls back to"
+        );
+        assert_eq!(p(""), "Ctrl+N", "no hotkey: the window's own shortcut");
+        assert_eq!(p("   "), "Ctrl+N");
     }
 
     #[test]

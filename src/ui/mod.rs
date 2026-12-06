@@ -102,6 +102,8 @@ pub fn pal(v: &Visuals) -> &'static Palette {
 
 fn visuals(base: Visuals, p: &Palette) -> Visuals {
     let mut v = base;
+    // Disabled controls draw their own dimmed colours; egui's extra fade on top would double it.
+    v.disabled_alpha = 1.0;
     v.panel_fill = p.bar;
     v.window_fill = p.flyout;
     v.window_stroke = Stroke::new(1.0, p.flyout_border);

@@ -14,7 +14,6 @@ mod platform;
 #[cfg(target_os = "linux")]
 mod record;
 mod shot;
-#[allow(dead_code, unused_imports)] // wired up screen by screen
 mod ui;
 
 use eframe::egui;
@@ -156,6 +155,18 @@ pub fn child_args(capture: bool, mode: Mode, delay: u32) -> Vec<String> {
             .map(String::from)
             .to_vec()
     }
+}
+
+/// Args for the overlay's photo/video switch: a fresh capture in `mode`. No delay (it already ran) and `--return`
+/// only when this capture had it, so Esc goes back to where it would have.
+pub fn switch_args(mode: Mode, ret: bool) -> Vec<String> {
+    let mut v: Vec<String> = ["--capture", "--mode", mode.as_str()]
+        .map(String::from)
+        .to_vec();
+    if ret {
+        v.push("--return".into());
+    }
+    v
 }
 
 /// Args for a snip the daemon starts: no `--return` (nothing to return to), no delay. Only fixed strings (S12).
@@ -363,7 +374,14 @@ fn run_capture(args: Args) -> ExitCode {
         viewport,
         ..Default::default()
     };
-    let res = eframe::run_native("snip", opts, Box::new(|_cc| Ok(Box::new(app))));
+    let res = eframe::run_native(
+        "snip",
+        opts,
+        Box::new(|cc| {
+            ui::install(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    );
     if let Err(e) = &res {
         eprintln!("snip: could not start the window: {e}"); // before the linger, which can block for a long time
     }
@@ -404,14 +422,17 @@ fn run_home(args: Args) -> ExitCode {
     let app = app::App::home(args, &cfg, &mut out, &mut clip);
     let viewport = egui::ViewportBuilder::default()
         .with_title("Snip")
-        .with_inner_size([640.0, 400.0]);
+        .with_inner_size([836.0, 570.0]);
     let res = eframe::run_native(
         "snip",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
-        Box::new(|_cc| Ok(Box::new(app))),
+        Box::new(|cc| {
+            ui::install(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     );
     if let Err(e) = &res {
         eprintln!("snip: could not start the window: {e}");
@@ -520,6 +541,22 @@ mod args_tests {
                 }));
                 assert_eq!(parse_args(child_args(true, m, d).into_iter()), ret);
                 assert_eq!(parse_args(child_args(false, m, d).into_iter()), home(m, d));
+            }
+        }
+    }
+
+    #[test]
+    fn switch_args_keep_return_only_when_set() {
+        for ret in [false, true] {
+            for m in [Mode::Rect, Mode::Video] {
+                assert_eq!(
+                    parse_args(switch_args(m, ret).into_iter()),
+                    Ok(Cmd::Capture(Args {
+                        mode: m,
+                        delay: 0,
+                        ret
+                    }))
+                );
             }
         }
     }

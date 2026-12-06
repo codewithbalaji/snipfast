@@ -5,7 +5,7 @@ use super::{
     RADIUS, icon, pal,
 };
 use eframe::egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Margin, Popup, Rect, Response, Role, Sense,
+    self, Align2, Color32, CornerRadius, FontId, Frame, Margin, Popup, Rect, Response, Role, Sense,
     Stroke, StrokeKind, Ui, Visuals, WidgetInfo, pos2, vec2,
 };
 use std::hash::Hash;
@@ -258,10 +258,7 @@ pub fn dropdown_button(
 pub fn menu_item(ui: &mut Ui, ic: Option<Icon>, label: &str, selected: bool) -> Response {
     let p = pal(ui.visuals());
     let enabled = ui.is_enabled();
-    let r = ui.allocate_response(
-        vec2(ui.available_width().max(MENU_W), CTRL_H),
-        Sense::click(),
-    );
+    let r = ui.allocate_response(vec2(MENU_W, CTRL_H), Sense::click());
     describe(&r, Role::MenuItem, enabled, label, Some(selected));
     let inner = r.rect.shrink2(vec2(4.0, 0.0));
     let hovered = Response {
@@ -367,16 +364,17 @@ pub fn pill<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// A centred sentence with some pieces in fake semibold (egui has no bold face): `(text, bold)`.
-pub fn hint(ui: &mut Ui, pieces: &[(&str, bool)]) {
+pub fn hint(ui: &mut Ui, pieces: &[(impl AsRef<str>, bool)]) -> Response {
     let p = pal(ui.visuals());
     let galleys: Vec<_> = pieces
         .iter()
         .map(|(t, bold)| {
-            (
-                ui.painter()
-                    .layout_no_wrap(t.to_string(), FontId::proportional(BODY), p.text),
-                *bold,
-            )
+            let g = ui.painter().layout_no_wrap(
+                t.as_ref().to_string(),
+                FontId::proportional(BODY),
+                p.text,
+            );
+            (g, *bold)
         })
         .collect();
     let total: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
@@ -386,7 +384,7 @@ pub fn hint(ui: &mut Ui, pieces: &[(&str, bool)]) {
         &r,
         Role::Label,
         true,
-        &pieces.iter().map(|(t, _)| *t).collect::<String>(),
+        &pieces.iter().map(|(t, _)| t.as_ref()).collect::<String>(),
         None,
     );
     let mut x = rect.center().x - total / 2.0;
@@ -398,5 +396,49 @@ pub fn hint(ui: &mut Ui, pieces: &[(&str, bool)]) {
         }
         ui.painter().galley(pos2(x, y), g, p.text);
         x += w + if bold { 0.5 } else { 0.0 };
+    }
+    r
+}
+
+/// Subtle icon button that opens a menu (the "..." button).
+pub fn icon_menu_button(
+    ui: &mut Ui,
+    ic: Icon,
+    tooltip: &str,
+    menu: impl FnOnce(&mut Ui),
+) -> Response {
+    let r = icon_button(ui, ic, tooltip);
+    Popup::menu(&r).show(|ui| {
+        ui.set_min_width(MENU_W);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        menu(ui);
+    });
+    r
+}
+
+/// The About dialog: version, the icon licence. `open` is cleared when it is closed.
+pub fn about(ctx: &egui::Context, open: &mut bool) {
+    if !*open {
+        return;
+    }
+    let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.heading(concat!("Snip ", env!("CARGO_PKG_VERSION")));
+        ui.add_space(8.0);
+        ui.label("Icons: Fluent UI System Icons, Microsoft Corporation, MIT licence:");
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(include_str!(
+                "../../assets/fonts/LICENSE-fluentui-system-icons.txt"
+            ))
+            .size(10.0),
+        );
+        ui.add_space(8.0);
+        if ui.button("Close").clicked() {
+            ui.close();
+        }
+    });
+    if r.should_close() {
+        *open = false;
     }
 }

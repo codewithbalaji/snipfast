@@ -54,7 +54,8 @@ pub const LINE: Icon = regular(0xF4E0);
 pub const ARROW: Icon = regular(0xE12E);
 pub const ABOUT: Icon = regular(0xF4A3);
 
-/// Every icon with its manifest name (a test checks these against fluent-icons.txt).
+/// Every icon with its manifest name (a test checks these against fluent-icons.txt; the gallery lists them).
+#[allow(dead_code)]
 pub const ALL: &[(&str, Icon)] = &[
     ("new", ADD),
     ("photo", CAMERA),

@@ -90,10 +90,11 @@ impl<'a> App<'a> {
     /// `snip` with no `--capture`: the main window.
     pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
         App {
-            stage: Stage::Home(HomeState {
-                mode: args.mode,
-                delay: args.delay,
-            }),
+            stage: Stage::Home(HomeState::new(
+                args.mode,
+                args.delay,
+                home::hint_keys(&cfg.hotkey),
+            )),
             cfg,
             out,
             clip,
@@ -173,6 +174,10 @@ fn route(r: OverlayResult, handing_off: bool, ret: bool, mode: Mode, delay: u32)
         OverlayResult::WindowPortal => Act::Handoff {
             args: crate::child_args(true, Mode::Window, 0),
             done: true,
+        },
+        OverlayResult::Switch(m) => Act::Handoff {
+            args: crate::switch_args(m, ret),
+            done: false,
         },
         OverlayResult::Cancel if ret => Act::Handoff {
             args: crate::child_args(false, mode, delay),
@@ -347,10 +352,7 @@ impl eframe::App for App<'_> {
         #[cfg(target_os = "linux")]
         if let Some((rect, mon)) = record {
             // Free the desktop image and the overlay textures first (the recording window needs neither).
-            self.stage = Stage::Home(HomeState {
-                mode: args.mode,
-                delay: args.delay,
-            });
+            self.stage = Stage::Home(HomeState::new(args.mode, args.delay, Vec::new()));
             morph_to_recorder(&ctx);
             self.stage = Stage::Record(Box::new(crate::record::RecState::new(rect, mon)));
         }
@@ -358,10 +360,7 @@ impl eframe::App for App<'_> {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));
             self.out.exit = 0;
             // Free the desktop image (and overlay textures) before the editor allocates its own copies.
-            self.stage = Stage::Home(HomeState {
-                mode: args.mode,
-                delay: args.delay,
-            });
+            self.stage = Stage::Home(HomeState::new(args.mode, args.delay, Vec::new()));
             let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
             morph_to_editor(&ctx, &mut st);
             self.stage = Stage::Editor(Box::new(st));
@@ -447,6 +446,19 @@ mod tests {
         }
         assert!(matches!(r(done(), false, false), Act::Cut { .. }));
         assert!(matches!(r(done(), false, true), Act::Cut { .. }));
+        // The photo/video toggle starts a fresh capture; --return only when this one had it.
+        for ret in [false, true] {
+            let Act::Handoff { args, done: d } = r(OverlayResult::Switch(Mode::Video), false, ret)
+            else {
+                panic!("no handoff")
+            };
+            assert_eq!(args, crate::switch_args(Mode::Video, ret));
+            assert!(!d, "exit stays 1");
+            assert!(matches!(
+                r(OverlayResult::Switch(Mode::Video), true, ret),
+                Act::None
+            ));
+        }
     }
 
     #[cfg(target_os = "linux")]

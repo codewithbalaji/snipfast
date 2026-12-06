@@ -9,8 +9,9 @@ use crate::home;
 use crate::ocr;
 use crate::overlay::to_image_px;
 use crate::shot::{MonRect, PxRect, tex_image, tex_limit};
+use crate::ui;
 use eframe::egui::{
-    self, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC,
+    self, Color32, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Vec2, ViewportCommand as VC,
 };
 use image::RgbaImage;
 use ops::{Doc, HL_ALPHA, Op, ShapeKind};
@@ -171,6 +172,8 @@ pub struct EditorState {
     discard_confirmed: bool,
     confirm_close: bool,
     status: String,
+    /// The About dialog is open.
+    about: bool,
     ocr: Ocr,
     save_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     /// Window size we asked for (points). None until `fit_window` ran.
@@ -276,6 +279,7 @@ impl EditorState {
             discard_confirmed: false,
             confirm_close: false,
             status: cfg.warning.clone().unwrap_or_default(),
+            about: false,
             ocr: Ocr::default(),
             save_rx: None,
             target: None,
@@ -454,10 +458,22 @@ impl EditorState {
     }
 }
 
-/// Window size in points: the image at 1 physical px = 1 px plus room for the bar, within 80% of the monitor.
+/// The toolbar's three groups at their fixed widths (pt): New, toggle and two dropdowns; the tools; save, copy, more.
+const STATUS_H: f32 = 24.0;
+const LEFT_W: f32 = 38.0 + 16.0 + 77.0 + 16.0 + 48.0 + 8.0 + 48.0;
+const CENTRE_W: f32 = 346.0;
+const RIGHT_W: f32 = 135.0;
+/// Narrowest window that still shows the whole toolbar on one row.
+const EDITOR_BAR_MIN_W: f32 = 2.0 * ui::PAD_X + LEFT_W + CENTRE_W + RIGHT_W + 2.0 * ui::GAP;
+
+/// Window size in points: the image at 1 physical px = 1 px plus the toolbar, the status line and the canvas
+/// padding, within 80% of the monitor. The toolbar width is the minimum unless the monitor is too small for it.
 pub fn editor_size(img_px: [u32; 2], ppp: f32, mon_pt: Option<Vec2>) -> Vec2 {
-    let want = Vec2::new(img_px[0] as f32, img_px[1] as f32) / ppp + Vec2::new(32.0, 72.0);
-    let min = Vec2::new(480.0, 320.0);
+    let pad = ui::CANVAS_PAD * 2.0;
+    let want = Vec2::new(img_px[0] as f32, img_px[1] as f32) / ppp
+        + Vec2::new(pad, ui::BAR_H + STATUS_H + pad);
+    let min_w = mon_pt.map_or(EDITOR_BAR_MIN_W, |m| EDITOR_BAR_MIN_W.min(m.x * 0.8));
+    let min = Vec2::new(min_w, 320.0);
     let max = mon_pt.map_or(Vec2::new(900.0, 600.0), |m| m * 0.8).max(min);
     want.clamp(min, max)
 }
@@ -713,6 +729,206 @@ fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// "Copy all text" in a pill at the bottom of the picture, while the Text tool is open.
+fn text_bar(
+    st: &mut EditorState,
+    ctx: &egui::Context,
+    clip: &mut Clip,
+    cfg: &Config,
+    shown: Rect,
+    handing_off: bool,
+) {
+    let all = st
+        .ocr
+        .lines(st.doc.crop())
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            (
+                l.iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                l.len(),
+            )
+        });
+    let mut copy = false;
+    egui::Area::new(Id::unique("text_bar"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(shown.center().x, shown.bottom() - 16.0))
+        .show(ctx, |ui| {
+            ui::pill(ui, |ui| {
+                ui.add_enabled_ui(all.is_some() && !handing_off, |ui| {
+                    copy = ui::icon_text_button(
+                        ui,
+                        ui::COPY,
+                        None,
+                        "Copy all text",
+                        "Copy all the detected text",
+                    )
+                    .clicked();
+                });
+            });
+        });
+    if copy && let Some((text, n)) = all {
+        st.copy_text(
+            clip,
+            cfg,
+            text,
+            format!("Copied all text ({})", lines_word(n)),
+        );
+    }
+}
+
+/// What the toolbar buttons asked for this frame.
+struct Bar {
+    new: bool,
+    save: bool,
+    undo: bool,
+    redo: bool,
+    apply: bool,
+    cancel: bool,
+    copy: bool,
+}
+
+fn rgb32(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// Space in a horizontal row so that the next widget starts at `x`.
+fn skip_to(ui: &mut egui::Ui, x: f32) {
+    let amount = x - ui.cursor().min.x - ui.spacing().item_spacing.x;
+    if amount > 0.0 {
+        ui.add_space(amount);
+    }
+}
+
+/// Another tool was picked: leave any stroke, crop draft and so on behind.
+fn tool_changed(st: &mut EditorState, before: Tool) {
+    if st.tool != before {
+        st.draft = None;
+        st.crop_draft = None; // picking another tool leaves crop mode without an op
+        if let (Tool::Text, Some(s)) = (st.tool, st.text_summary()) {
+            st.status = s;
+        }
+    }
+}
+
+fn bar_left(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar, can_new: bool, cfg: &Config) {
+    ui.add_enabled_ui(can_new, |ui| {
+        bar.new |= home::new_controls(
+            ui,
+            &mut st.mode,
+            &mut st.delay,
+            crate::window_allowed(cfg),
+            false,
+        );
+    });
+}
+
+/// Colour picker and width for the tool whose flyout is open (shapes also pick the kind).
+fn flyout(st: &mut EditorState, ui: &mut egui::Ui, tool: Tool) {
+    if tool == Tool::Shapes {
+        ui.horizontal(|ui| {
+            for (k, ic, tip) in [
+                (ShapeKind::Rect, ui::RECT, "Rectangle"),
+                (ShapeKind::Ellipse, ui::ELLIPSE, "Ellipse"),
+                (ShapeKind::Line, ui::LINE, "Line"),
+                (ShapeKind::Arrow, ui::ARROW, "Arrow"),
+            ] {
+                if ui::tool_button(ui, ic, None, st.shape_kind == k, false, tip).clicked() {
+                    st.shape_kind = k;
+                }
+            }
+        });
+        ui.add_space(6.0);
+    }
+    let b = match tool {
+        Tool::Pen => &mut st.pen,
+        Tool::Highlighter => &mut st.hl,
+        _ => &mut st.shape,
+    };
+    let mut c = rgb32(b.rgb);
+    if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+        b.rgb = [c.r(), c.g(), c.b()];
+    }
+    ui.add(egui::Slider::new(&mut b.width, 1.0..=40.0).suffix(" px"));
+}
+
+fn bar_centre(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let before = st.tool;
+    let tools = [
+        (
+            Tool::Pen,
+            ui::PEN,
+            Some((ui::PEN_FILLED, rgb32(st.pen.rgb))),
+            "Pen",
+            true,
+        ),
+        (
+            Tool::Highlighter,
+            ui::HIGHLIGHTER,
+            Some((ui::HIGHLIGHTER_FILLED, rgb32(st.hl.rgb))),
+            "Highlighter",
+            true,
+        ),
+        (Tool::Eraser, ui::ERASER, None, "Eraser", false),
+        (Tool::Shapes, ui::SHAPES, None, "Shapes", true),
+    ];
+    for (t, ic, ink, tip, has_flyout) in tools {
+        let selected = st.tool == t;
+        let r = ui::tool_button(ui, ic, ink, selected, has_flyout, tip);
+        if r.clicked() && !selected {
+            st.tool = t;
+        }
+        if has_flyout && st.tool == t {
+            // A second click on the selected tool opens or closes its flyout.
+            let toggle = (r.clicked() && selected).then_some(egui::SetOpenCommand::Toggle);
+            egui::Popup::from_response(&r)
+                .open_memory(toggle)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| flyout(st, ui, t));
+        }
+    }
+    tool_changed(st, before);
+    ui::separator(ui);
+    let crop = st.tool == Tool::Crop;
+    if ui::tool_button(ui, ui::CROP, None, crop, false, "Crop").clicked() && !crop {
+        (st.prev_tool, st.tool, st.draft) = (st.tool, Tool::Crop, None);
+        st.crop_draft = st.doc.crop();
+    }
+    if crop {
+        bar.apply |= ui::icon_button(ui, ui::CHECKMARK, "Apply (Enter)").clicked();
+        bar.cancel |= ui::icon_button(ui, ui::DISMISS, "Cancel (Esc)").clicked();
+        return; // text, undo and redo are off in crop mode
+    }
+    let text = st.tool == Tool::Text;
+    if ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, "Text actions").clicked() && !text {
+        st.tool = Tool::Text;
+        tool_changed(st, Tool::Crop); // any change: clears the draft and shows the text summary
+    }
+    ui::separator(ui);
+    ui.add_enabled_ui(st.doc.can_undo(), |ui| {
+        bar.undo |= ui::icon_button(ui, ui::UNDO, "Undo (Ctrl+Z)").clicked();
+    });
+    ui.add_enabled_ui(st.doc.can_redo(), |ui| {
+        bar.redo |= ui::icon_button(ui, ui::REDO, "Redo (Ctrl+Y)").clicked();
+    });
+}
+
+fn bar_right(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    bar.save |= ui::icon_button(ui, ui::SAVE, "Save (Ctrl+S)").clicked();
+    bar.copy |= ui::icon_button(ui, ui::COPY, "Copy (Ctrl+C)").clicked();
+    ui::separator(ui);
+    ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
+        if ui::menu_item(ui, Some(ui::ABOUT), "About", false).clicked() {
+            st.about = true;
+        }
+    });
+}
+
 /// `handing_off`: New was pressed and the window is about to close. Shortcuts and Copy are ignored then.
 pub fn ui(
     st: &mut EditorState,
@@ -770,7 +986,7 @@ pub fn ui(
     } else {
         (false, false)
     };
-    let mut save = save_key;
+    let save = save_key;
     let (mut undo, mut redo, mut apply, mut cancel, mut new) = (false, false, false, false, false);
     let can_new = st.save_rx.is_none() && !handing_off && !st.confirm_close; // a pending save would be dropped
     if keys && can_new {
@@ -795,106 +1011,53 @@ pub fn ui(
         });
         (undo, redo) = (u, r1 || r2);
     }
-    egui::Panel::top("editor_bar").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(can_new, |ui| {
-                new |=
-                    home::new_controls(ui, &mut st.mode, &mut st.delay, crate::window_allowed(cfg))
+    // Left, centre and right groups sit at fixed x positions, so nothing moves when crop mode swaps buttons.
+    let row_w = ui.available_width() - 2.0 * ui::PAD_X;
+    let start = ui::bar_layout(row_w, LEFT_W, CENTRE_W, RIGHT_W);
+    let panel = egui::Panel::top("editor_bar").frame(ui::bar_frame(ui.visuals()));
+    let panel = match start {
+        Some(_) => panel.exact_size(ui::BAR_H),
+        None => panel.min_size(ui::BAR_H), // too narrow: the row wraps and may grow
+    };
+    let mut bar = Bar {
+        new,
+        save,
+        undo,
+        redo,
+        apply,
+        cancel,
+        copy: copy_ev,
+    };
+    panel.show(ui, |ui| {
+        if let Some(start) = start {
+            ui.horizontal_centered(|ui| {
+                let x0 = ui.cursor().min.x;
+                bar_left(st, ui, &mut bar, can_new, cfg);
+                skip_to(ui, x0 + start);
+                bar_centre(st, ui, &mut bar);
+                skip_to(ui, x0 + row_w - RIGHT_W);
+                bar_right(st, ui, &mut bar);
             });
-            ui.separator();
-            let before = st.tool;
-            for (t, label) in [
-                (Tool::Pen, "Pen"),
-                (Tool::Highlighter, "Highlighter"),
-                (Tool::Eraser, "Eraser"),
-                (Tool::Shapes, "Shapes"),
-                (Tool::Text, "Text"),
-            ] {
-                ui.selectable_value(&mut st.tool, t, label);
-            }
-            if st.tool != before {
-                st.draft = None;
-                st.crop_draft = None; // picking another tool leaves crop mode without an op
-                if let (Tool::Text, Some(s)) = (st.tool, st.text_summary()) {
-                    st.status = s;
-                }
-            }
-            let brush = match st.tool {
-                Tool::Pen => Some(&mut st.pen),
-                Tool::Highlighter => Some(&mut st.hl),
-                Tool::Shapes => Some(&mut st.shape),
-                Tool::Eraser | Tool::Crop | Tool::Text => None,
-            };
-            if let Some(b) = brush {
-                ui.color_edit_button_srgb(&mut b.rgb);
-                ui.add(egui::Slider::new(&mut b.width, 1.0..=40.0).suffix(" px"));
-            }
-            if st.tool == Tool::Shapes {
-                egui::ComboBox::from_id_salt("shape_kind")
-                    .selected_text(format!("{:?}", st.shape_kind))
-                    .show_ui(ui, |ui| {
-                        for k in [
-                            ShapeKind::Rect,
-                            ShapeKind::Ellipse,
-                            ShapeKind::Line,
-                            ShapeKind::Arrow,
-                        ] {
-                            ui.selectable_value(&mut st.shape_kind, k, format!("{k:?}"));
-                        }
-                    });
-            }
-            if st.tool == Tool::Text {
-                let all = st
-                    .ocr
-                    .lines(st.doc.crop())
-                    .filter(|l| !l.is_empty())
-                    .map(|l| {
-                        (
-                            l.iter()
-                                .map(|l| l.text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                            l.len(),
-                        )
-                    });
-                if ui
-                    .add_enabled(
-                        all.is_some() && !handing_off,
-                        egui::Button::new("Copy all text"),
-                    )
-                    .clicked()
-                    && let Some((text, n)) = all
-                {
-                    st.copy_text(
-                        clip,
-                        cfg,
-                        text,
-                        format!("Copied all text ({})", lines_word(n)),
-                    );
-                }
-            }
-            ui.separator();
-            if st.tool == Tool::Crop {
-                apply |= ui.button("Apply").clicked();
-                cancel |= ui.button("Cancel").clicked();
-            } else if ui.button("Crop").clicked() {
-                (st.prev_tool, st.tool, st.draft) = (st.tool, Tool::Crop, None);
-                st.crop_draft = st.doc.crop();
-            }
-            let editing = st.tool != Tool::Crop; // undo and redo are off in crop mode
-            undo |= ui
-                .add_enabled(editing && st.doc.can_undo(), egui::Button::new("Undo"))
-                .clicked();
-            redo |= ui
-                .add_enabled(editing && st.doc.can_redo(), egui::Button::new("Redo"))
-                .clicked();
-            ui.separator();
-            save |= ui.button("Save").clicked();
-            if ui.button("Copy").clicked() || copy_ev {
-                st.copy_current(&ctx, clip, cfg.clipboard_history);
-            }
-        });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                bar_left(st, ui, &mut bar, can_new, cfg);
+                bar_centre(st, ui, &mut bar);
+                bar_right(st, ui, &mut bar);
+            });
+        }
     });
+    let Bar {
+        new,
+        save,
+        undo,
+        redo,
+        apply,
+        cancel,
+        copy,
+    } = bar;
+    if copy {
+        st.copy_current(&ctx, clip, cfg.clipboard_history);
+    }
     if st.tool == Tool::Crop && (apply || cancel) {
         if apply && let Some(r) = crop_to_apply(st.crop_draft, st.doc.crop()) {
             st.doc.push(Op::Crop(r));
@@ -914,72 +1077,87 @@ pub fn ui(
             action = EditorAction::New;
         }
     }
-    egui::Panel::bottom("editor_status").show(ui, |ui| {
-        let crop = st.doc.crop();
-        let owed = st.tool == Tool::Text && st.ocr.done.as_ref().map(|d| d.0) != Some(crop);
-        if owed {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Finding text\u{2026}");
-            });
-        } else {
-            ui.label(&st.status);
-        }
-    });
-    egui::CentralPanel::default().show(ui, |ui| {
-        st.fresh(&ctx);
-        let Some(tex) = st.tex.clone() else { return };
-        let ppp = ctx.pixels_per_point();
-        let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
-        let full = PxRect {
-            x: 0,
-            y: 0,
-            w: st.doc.base.width(),
-            h: st.doc.base.height(),
-        };
-        // Crop mode shows the whole image so the rectangle can be redrawn; otherwise only the active crop.
-        let area = if st.tool == Tool::Crop {
-            full
-        } else {
-            st.doc.crop().unwrap_or(full)
-        };
-        let (cx, cy, cw, ch) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
-        let uv = Rect::from_min_max(
-            egui::pos2(cx / bw, cy / bh),
-            egui::pos2((cx + cw) / bw, (cy + ch) / bh),
-        );
-        let avail = ui.available_rect_before_wrap();
-        let nat = Vec2::new(cw, ch) / ppp;
-        let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
-        let shown = Rect::from_center_size(avail.center(), nat * scale);
-        ui.painter()
-            .image(tex.id(), shown, uv, egui::Color32::WHITE);
-        let sense = if st.tool == Tool::Text {
-            Sense::click()
-        } else {
-            Sense::drag()
-        };
-        let resp = ui.interact(shown, Id::unique("snip_canvas"), sense);
-        canvas_input(st, ui, &resp, shown, area);
-        if st.tool == Tool::Text {
-            text_canvas(
-                st,
-                ui,
-                &resp,
-                shown,
-                area,
-                (!handing_off).then_some((clip, cfg)),
+    let p = ui::pal(ui.visuals());
+    egui::Panel::bottom("editor_status")
+        .frame(
+            egui::Frame::new()
+                .fill(p.bar)
+                .inner_margin(egui::Margin::symmetric(ui::PAD_X as i8, 4)),
+        )
+        .exact_size(STATUS_H)
+        .show(ui, |ui| {
+            let crop = st.doc.crop();
+            let owed = st.tool == Tool::Text && st.ocr.done.as_ref().map(|d| d.0) != Some(crop);
+            if owed {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new("Finding text\u{2026}")
+                            .size(12.0)
+                            .color(p.text_dim),
+                    );
+                });
+            } else {
+                ui.label(egui::RichText::new(&st.status).size(12.0).color(p.text_dim));
+            }
+        });
+    egui::CentralPanel::default()
+        .frame(ui::canvas_frame(ui.visuals()).inner_margin(ui::CANVAS_PAD))
+        .show(ui, |ui| {
+            st.fresh(&ctx);
+            let Some(tex) = st.tex.clone() else { return };
+            let ppp = ctx.pixels_per_point();
+            let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
+            let full = PxRect {
+                x: 0,
+                y: 0,
+                w: st.doc.base.width(),
+                h: st.doc.base.height(),
+            };
+            // Crop mode shows the whole image so the rectangle can be redrawn; otherwise only the active crop.
+            let area = if st.tool == Tool::Crop {
+                full
+            } else {
+                st.doc.crop().unwrap_or(full)
+            };
+            let (cx, cy, cw, ch) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
+            let uv = Rect::from_min_max(
+                egui::pos2(cx / bw, cy / bh),
+                egui::pos2((cx + cw) / bw, (cy + ch) / bh),
             );
-        }
-        if let Some(d) = &st.draft {
-            paint_draft(&ui.painter_at(shown), d, shown, area);
-        }
-        if st.tool == Tool::Crop
-            && let Some(r) = st.crop_draft
-        {
-            paint_crop(&ui.painter_at(shown), r, shown, area);
-        }
-    });
+            let avail = ui.available_rect_before_wrap();
+            let nat = Vec2::new(cw, ch) / ppp;
+            let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
+            let shown = Rect::from_center_size(avail.center(), nat * scale);
+            ui.painter()
+                .image(tex.id(), shown, uv, egui::Color32::WHITE);
+            let sense = if st.tool == Tool::Text {
+                Sense::click()
+            } else {
+                Sense::drag()
+            };
+            let resp = ui.interact(shown, Id::unique("snip_canvas"), sense);
+            canvas_input(st, ui, &resp, shown, area);
+            if st.tool == Tool::Text {
+                text_bar(st, &ctx, clip, cfg, shown, handing_off);
+                text_canvas(
+                    st,
+                    ui,
+                    &resp,
+                    shown,
+                    area,
+                    (!handing_off).then_some((clip, cfg)),
+                );
+            }
+            if let Some(d) = &st.draft {
+                paint_draft(&ui.painter_at(shown), d, shown, area);
+            }
+            if st.tool == Tool::Crop
+                && let Some(r) = st.crop_draft
+            {
+                paint_crop(&ui.painter_at(shown), r, shown, area);
+            }
+        });
 
     if save && st.save_rx.is_none() {
         st.save_rx = Some(export::spawn_save_dialog());
@@ -1023,6 +1201,7 @@ pub fn ui(
             }
         }
     }
+    ui::about(&ctx, &mut st.about);
     if st.confirm_close {
         let r = egui::Modal::new(Id::unique("discard")).show(&ctx, |ui| {
             ui.heading("Discard this snip?");
@@ -1070,20 +1249,44 @@ mod tests {
     #[test]
     fn editor_size_fits_image_and_clamps() {
         let mon = Some(Vec2::new(1536.0, 864.0));
-        // 500x375 px at 1.25 = 400x300 pt + bar room.
-        assert_eq!(editor_size([500, 375], 1.25, mon), Vec2::new(480.0, 372.0));
+        let (pad_x, pad_y) = (48.0, ui::BAR_H + STATUS_H + 48.0);
+        // 500x375 px at 1.25 = 400x300 pt + bars and padding; the toolbar width is the floor.
+        assert_eq!(
+            editor_size([500, 375], 1.25, mon),
+            Vec2::new(EDITOR_BAR_MIN_W, 300.0 + pad_y)
+        );
+        // Wider than the toolbar: the image decides.
+        assert_eq!(
+            editor_size([1000, 375], 1.0, mon),
+            Vec2::new(1000.0 + pad_x, 375.0 + pad_y)
+        );
         // Big image: 80% of the monitor.
         assert_eq!(
             editor_size([1920, 1080], 1.25, mon),
             Vec2::new(1536.0 * 0.8, 864.0 * 0.8)
         );
-        // Tiny image: minimum.
-        assert_eq!(editor_size([10, 10], 1.0, mon), Vec2::new(480.0, 320.0));
+        // Tiny image: the toolbar width and the minimum height.
+        assert_eq!(
+            editor_size([10, 10], 1.0, mon),
+            Vec2::new(EDITOR_BAR_MIN_W, 320.0)
+        );
         // Unknown monitor: fixed ceiling.
         assert_eq!(
             editor_size([4000, 4000], 1.0, None),
             Vec2::new(900.0, 600.0)
         );
+    }
+
+    #[test]
+    fn editor_size_on_a_small_monitor_is_80_percent_wide_at_most() {
+        let mon = Some(Vec2::new(800.0, 600.0));
+        let s = editor_size([10, 10], 1.0, mon);
+        assert_eq!(
+            s.x, 640.0,
+            "the toolbar wraps instead of overflowing the screen"
+        );
+        const { assert!(EDITOR_BAR_MIN_W > 640.0) };
+        assert_eq!(editor_size([4000, 4000], 1.0, mon), Vec2::new(640.0, 480.0));
     }
 
     fn state() -> EditorState {
@@ -1237,6 +1440,7 @@ mod tests {
     /// One headless frame of `ui` (auto_copy off: the clipboard is never touched). Never inject `Event::Copy` here.
     fn frame(st: &mut EditorState, events: Vec<Event>, close: bool, handing_off: bool) {
         let ctx = egui::Context::default();
+        ui::install(&ctx);
         let mut raw = egui::RawInput {
             events,
             ..Default::default()
