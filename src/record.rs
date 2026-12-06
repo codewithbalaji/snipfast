@@ -433,7 +433,7 @@ fn outcome(
 // ---- restore token (S4) ----------------------------------------------------------------------------------------
 
 /// `<state>/snipfast`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
-fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+pub(crate) fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = crate::config::abs(state)
         .or_else(|| crate::config::abs(home).map(|h| h.join(".local/state")))?;
     Some(base.join("snipfast"))
@@ -478,10 +478,20 @@ fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
 
 /// The saved restore token, only if the file is ours, private, small and plain ASCII. Anything else is deleted.
 fn read_token(p: &Path) -> Option<String> {
+    read_private(p, TOKEN_MAX, valid_token)
+}
+
+/// Text of a file that is ours, private (no group/other bits), at most `cap` bytes, ASCII graphic only, and that
+/// `valid` accepts. Anything else is deleted and gives None. Shared with the onboarding marker (S-MARKER).
+pub(crate) fn read_private(
+    p: &Path,
+    cap: u64,
+    valid: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     let uid = child::my_uid()?;
     let m = fs::symlink_metadata(p).ok()?;
     // The handle must be the very file that was checked (no swap in between); the read is capped.
-    let text = (m.is_file() && m.uid() == uid && m.mode() & 0o077 == 0 && m.len() <= TOKEN_MAX)
+    let text = (m.is_file() && m.uid() == uid && m.mode() & 0o077 == 0 && m.len() <= cap)
         .then(|| File::open(p).ok())
         .flatten()
         .filter(|f| {
@@ -490,32 +500,37 @@ fn read_token(p: &Path) -> Option<String> {
         })
         .and_then(|f| {
             let mut t = String::new();
-            io::Read::read_to_string(&mut io::Read::take(f, TOKEN_MAX + 1), &mut t).ok()?;
+            io::Read::read_to_string(&mut io::Read::take(f, cap + 1), &mut t).ok()?;
             Some(t)
         })
-        .filter(|t| t.len() as u64 <= TOKEN_MAX && t.bytes().all(|b| b.is_ascii_graphic()))
-        .and_then(|t| valid_token(&t));
+        .filter(|t| t.len() as u64 <= cap && t.bytes().all(|b| b.is_ascii_graphic()))
+        .and_then(|t| valid(&t));
     if text.is_none() {
         let _ = fs::remove_file(p);
     }
     text
 }
 
-/// Folder 0700 (must then pass `private_dir`), temp file 0600 with `create_new`, sync, rename.
 fn write_token(p: &Path, t: &str) -> io::Result<()> {
+    write_private(p, t)
+}
+
+/// Folder 0700 (must then pass `private_dir`), temp file 0600 with `create_new`, sync, rename.
+pub(crate) fn write_private(p: &Path, t: &str) -> io::Result<()> {
     use io::Write;
     let dir = p
         .parent()
-        .ok_or_else(|| io::Error::other("no token folder"))?;
+        .ok_or_else(|| io::Error::other("no state folder"))?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
     let uid = child::my_uid().ok_or_else(|| io::Error::other("no uid"))?;
     if !private_dir(&fs::symlink_metadata(dir)?, uid) {
-        return Err(io::Error::other("the token folder is not private"));
+        return Err(io::Error::other("the state folder is not private"));
     }
-    let tmp = dir.join(format!("screencast.token.tmp-{}", std::process::id()));
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!("{name}.tmp-{}", std::process::id()));
     let res = (|| {
         let mut f = OpenOptions::new()
             .write(true)

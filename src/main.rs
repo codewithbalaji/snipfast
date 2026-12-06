@@ -12,6 +12,8 @@ mod export;
 mod home;
 mod ocr;
 mod overlay;
+#[cfg(target_os = "linux")]
+mod perm;
 mod platform;
 #[cfg(target_os = "linux")]
 mod recbar;

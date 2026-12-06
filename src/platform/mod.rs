@@ -31,6 +31,12 @@ pub const DENIED: &str = "Screenshot permission denied by the desktop portal. Al
 #[cfg(target_os = "linux")]
 pub const DENIED_CAST: &str = "Screen recording permission denied by the desktop portal (see README: allow screenshots for SnipFast).";
 
+/// Inside a Flatpak sandbox (`/.flatpak-info` is a plain file, checked without following links).
+#[cfg(target_os = "linux")]
+pub fn flatpak() -> bool {
+    std::fs::symlink_metadata("/.flatpak-info").is_ok_and(|m| m.is_file())
+}
+
 /// Same rule as winit (WAYLAND_DISPLAY set -> Wayland), so capture and window use the same server.
 pub fn wayland() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
