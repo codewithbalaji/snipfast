@@ -4,8 +4,12 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
 ### Changed
 
+- **SnipFast now writes its own screenshot permission, only when you click Allow or Remove** (the entry `screenshot` / `io.github.codewithbalaji.SnipFast` in the desktop permission store; never under Flatpak, never from the daemon, the command line or the config). It reads that entry when a snip was refused, when the card is open, and at start of the main window until you have chosen. A one-word choice file `~/.local/state/snipfast/onboarding` (`seen` or `never`) is kept. See `docs/privacy.md` and `docs/daemon.md`.
+- The docs and website now say Rust 1.95 or newer to build from source (the old text said 1.85).
 - **Recording window is now a small floating bar** instead of the large empty window. It sits next to the area (above, below or inside its edge), is undecorated, rounded and always on top, and sizes itself to its content. Before Start it shows Start, the area size, microphone and system-sound buttons and close; while recording it shows Stop, a blinking dot, the time and the sound state, and can shrink to a small pill (dot, time, Stop) that expands on a click. You can drag it. After Stop it shows the saved name or the error. A whole-screen recording starts as the small pill in the corner and says the bar is in the video.
 - A dashed border marks the recorded area from outside (click-through, not in the video).
 - The video window runs as an X11 client (XWayland on a Wayland session) so the bar can be placed and stay on top; without `DISPLAY` video says it needs XWayland.
@@ -13,12 +17,16 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Added
 
+- **Screenshot permission card (GNOME Wayland):** the first time you start the main window without the screenshot permission, and after a refused snip, SnipFast shows a card with Allow (or Allow and snip), Later and, after a refused snip, Don't ask again. More > Screenshot permission reopens it and has Remove. The card shows the exact entry and the `gdbus` commands, and says it stays after uninstall and covers anything running as the same app id. Allow and Remove are hidden when the window is not on the native Wayland backend. A refused snip that is not a missing permission (the GNOME picker failed, or the permission is already granted) shows a plain message instead. After Allow the snip is started again once, in a new process.
 - **Sound in the bar:** microphone and system-sound buttons (off every time, locked while recording) wired into the recorder's AAC branches. Checked: the recorder is started with the matching `pulsesrc` branches and fails cleanly when no sound server is reachable. Not checked: real microphone or system-output audio on hardware.
 
 ### Known gaps
 
 - Staying on top of other windows, the border and XWayland behaviour on GNOME are not checked by the developer yet (checked on X11 in Xephyr with Openbox).
 - No "Open folder" button after saving.
+- The permission card is not checked on a real GNOME Wayland session by the developer yet (cards rendered in Xephyr only; the permission store was never called in tests).
+- A snip started after Allow has no activation token, like tray snips, so it may open behind other windows.
+
 
 ## [0.1.0] - 2026-12-06
 
@@ -51,5 +59,6 @@ These milestones were development steps before the first release, moved here fro
 - **Milestone 4:** `--daemon` with tray icon and global hotkey (Linux).
 - **Milestones 1 to 3:** the main window, rectangle, window, freeform and full-desktop snips, the overlay over all monitors, and the annotation editor with Copy and Save.
 
-[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/codewithbalaji/snipfast/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/codewithbalaji/snipfast/releases/tag/v0.1.0
