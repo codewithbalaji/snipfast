@@ -276,6 +276,7 @@ fn page4(g: &mut Gallery, ui: &mut Ui) {
             );
             let names = ["System", "Light", "Dark"];
             ui.horizontal(|ui| {
+                ui.set_min_height(ui::CTRL_H);
                 ui.label("Theme");
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     let r = ui::text_dropdown(ui, "theme", names[g.pick], "Theme", |ui| {
@@ -298,7 +299,8 @@ fn page4(g: &mut Gallery, ui: &mut Ui) {
                 ui::switch(ui, &mut g.switches[2], "Disabled switch (on)");
                 ui::switch(ui, &mut false.clone(), "Disabled switch (off)");
                 ui.horizontal(|ui| {
-                    ui.label("Disabled dropdown");
+                    ui.set_min_height(ui::CTRL_H);
+                    ui.label(egui::RichText::new("Disabled dropdown").color(p.text_disabled));
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                         ui::text_dropdown(ui, "off", "No limit", "Set by SNIPFAST_THEME", |_| {});
                     });

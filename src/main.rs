@@ -19,6 +19,7 @@ mod platform;
 mod recbar;
 #[cfg(target_os = "linux")]
 mod record;
+mod settings;
 mod shot;
 mod ui;
 
@@ -426,11 +427,13 @@ fn run_capture(args: Args) -> ExitCode {
             b.with_x11();
         }));
     }
+    let theme = cfg.theme;
     let res = eframe::run_native(
         "snipfast",
         opts,
         Box::new(|cc| {
             ui::install(&cc.egui_ctx);
+            ui::set_theme_pref(&cc.egui_ctx, theme.egui());
             Ok(Box::new(app))
         }),
     );
@@ -477,6 +480,7 @@ fn run_home(args: Args) -> ExitCode {
         .with_app_id(APP_ID)
         .with_icon(crate::brand::window_icon())
         .with_inner_size([836.0, 570.0]);
+    let theme = cfg.theme;
     let res = eframe::run_native(
         "snipfast",
         eframe::NativeOptions {
@@ -485,6 +489,7 @@ fn run_home(args: Args) -> ExitCode {
         },
         Box::new(|cc| {
             ui::install(&cc.egui_ctx);
+            ui::set_theme_pref(&cc.egui_ctx, theme.egui());
             Ok(Box::new(app))
         }),
     );

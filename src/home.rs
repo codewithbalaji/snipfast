@@ -16,6 +16,10 @@ pub struct HomeState {
     pub keys: Vec<String>,
     /// The About dialog is open.
     pub about: bool,
+    /// The Settings card is open.
+    settings: Option<crate::settings::SettingsState>,
+    /// The config as last written by the Settings card (the app's own copy is the one read at start).
+    pub live: Option<crate::config::Config>,
     /// The permission card is open (Linux, Wayland session).
     #[cfg(target_os = "linux")]
     perm: Option<crate::perm::CardState>,
@@ -31,6 +35,8 @@ impl HomeState {
             delay,
             keys,
             about: false,
+            settings: None,
+            live: None,
             #[cfg(target_os = "linux")]
             perm: None,
             #[cfg(target_os = "linux")]
@@ -168,11 +174,13 @@ pub fn ui(
     st: &mut HomeState,
     ui: &mut egui::Ui,
     handing_off: bool,
-    window: bool,
+    cfg: &crate::config::Config,
     wayland_backend: bool,
 ) -> bool {
     let ctx = ui.ctx().clone();
+    let window = crate::window_allowed(st.live.as_ref().unwrap_or(cfg));
     let mut new = false;
+    let mut open_settings = false;
     egui::Panel::top("home_bar")
         .frame(ui::bar_frame(ui.visuals()))
         .exact_size(ui::BAR_H)
@@ -185,14 +193,16 @@ pub fn ui(
                 });
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
+                        if ui::menu_item(ui, None, "Settings", false).clicked() {
+                            open_settings = true;
+                        }
                         #[cfg(target_os = "linux")]
-                        if crate::perm::gnome_wayland() {
+                        if manage_permission() {
                             ui.set_min_width(250.0); // the longer entry must not touch the edge
                             if ui::menu_item(ui, Some(ui::CAMERA), "Screenshot permission", false)
                                 .clicked()
                             {
-                                st.onboard_rx = None;
-                                st.perm = Some(crate::perm::CardState::checking());
+                                open_perm_card(st);
                             }
                         }
                         if ui::menu_item(ui, Some(ui::ABOUT), "About", false).clicked() {
@@ -225,6 +235,7 @@ pub fn ui(
             }
         });
     crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
+    settings_card(st, &ctx);
     #[cfg(target_os = "linux")]
     perm_card(st, &ctx, wayland_backend, handing_off);
     #[cfg(not(target_os = "linux"))]
@@ -233,10 +244,71 @@ pub fn ui(
     let perm_open = st.perm.is_some();
     #[cfg(not(target_os = "linux"))]
     let perm_open = false;
-    if !handing_off && !st.about && !perm_open && !ctx.egui_wants_keyboard_input() {
+    // Shortcuts are off while a card is open, a handoff is pending or a widget wants the keyboard.
+    if !handing_off
+        && !st.about
+        && !perm_open
+        && st.settings.is_none()
+        && !ctx.egui_wants_keyboard_input()
+    {
         new |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N));
+        open_settings |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma));
+    }
+    if open_settings && !handing_off && !st.about && !perm_open && st.settings.is_none() {
+        st.settings = Some(crate::settings::SettingsState::open(
+            st.live.as_ref().unwrap_or(cfg),
+        ));
     }
     new
+}
+
+/// Where the Window choice goes after a Settings change: back to Rectangle when Window is no longer offered.
+fn mode_after_save(mode: Mode, clipboard_history: bool, wayland: bool) -> Mode {
+    if mode == Mode::Window && !crate::window_ok(clipboard_history, wayland) {
+        Mode::Rect
+    } else {
+        mode
+    }
+}
+
+/// The Settings card. A saved change is applied here: the live copy, the Window pick and the theme.
+fn settings_card(st: &mut HomeState, ctx: &egui::Context) {
+    use crate::settings::Out;
+    let Some(card) = &mut st.settings else { return };
+    match crate::settings::show(card, ctx, can_manage_permission()) {
+        Some(Out::Saved(c)) => {
+            st.mode = mode_after_save(st.mode, c.clipboard_history, crate::platform::wayland());
+            ui::set_theme_pref(ctx, c.theme.egui());
+            st.live = Some(c);
+        }
+        Some(Out::OpenPermission) => {
+            st.settings = None;
+            #[cfg(target_os = "linux")]
+            open_perm_card(st);
+        }
+        Some(Out::Close) => st.settings = None,
+        None => {}
+    }
+}
+
+/// The permission card is offered (menu entry and Settings row): Linux, Wayland session on GNOME.
+#[cfg(target_os = "linux")]
+fn manage_permission() -> bool {
+    crate::perm::gnome_wayland()
+}
+
+fn can_manage_permission() -> bool {
+    #[cfg(target_os = "linux")]
+    return manage_permission();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Opens the permission card (the menu entry and the Settings row share this).
+#[cfg(target_os = "linux")]
+fn open_perm_card(st: &mut HomeState) {
+    st.onboard_rx = None;
+    st.perm = Some(crate::perm::CardState::checking());
 }
 
 /// The first-run card (from the launch-time read) and the menu card, in one modal. The marker follows
@@ -249,7 +321,11 @@ fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool, han
             Ok(p) => {
                 st.onboard_rx = None;
                 // A late answer never opens over About or a pending handoff: it is dropped (next launch asks again).
-                if perm::onboard_at_launch(Marker::None, true, p) && !st.about && !handing_off {
+                if perm::onboard_at_launch(Marker::None, true, p)
+                    && !st.about
+                    && st.settings.is_none()
+                    && !handing_off
+                {
                     st.perm = Some(perm::CardState::known(p));
                 }
             }
@@ -277,6 +353,14 @@ fn perm_card(st: &mut HomeState, ctx: &egui::Context, wayland_backend: bool, han
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_pick_falls_back_when_history_goes_off_on_wayland() {
+        assert_eq!(mode_after_save(Mode::Window, false, true), Mode::Rect);
+        assert_eq!(mode_after_save(Mode::Window, true, true), Mode::Window);
+        assert_eq!(mode_after_save(Mode::Window, false, false), Mode::Window);
+        assert_eq!(mode_after_save(Mode::Full, false, true), Mode::Full);
+    }
 
     #[test]
     fn delay_labels_and_icons() {

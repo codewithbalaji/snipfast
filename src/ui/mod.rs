@@ -177,7 +177,6 @@ pub fn install(ctx: &Context) {
 }
 
 /// True when `SNIPFAST_THEME=light|dark` is set: it wins over the Settings choice (X11 has no theme detection).
-#[allow(dead_code)] // the Settings card uses these two (next commits)
 pub fn theme_forced() -> bool {
     matches!(
         std::env::var("SNIPFAST_THEME").as_deref(),
@@ -186,7 +185,6 @@ pub fn theme_forced() -> bool {
 }
 
 /// The user's theme choice from Settings, applied live. A no-op while `SNIPFAST_THEME` is forcing one.
-#[allow(dead_code)]
 pub fn set_theme_pref(ctx: &Context, pref: egui::ThemePreference) {
     if !theme_forced() {
         ctx.set_theme(pref);

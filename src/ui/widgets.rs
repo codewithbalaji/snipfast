@@ -309,7 +309,6 @@ pub fn menu_item(ui: &mut Ui, ic: Option<Icon>, label: &str, selected: bool) -> 
 
 /// A full-width settings row: `label` on the left, an on/off switch on the right. Space or a click toggles it;
 /// `changed()` is true on the frame it flipped. Disabled looks greyed and does nothing.
-#[allow(dead_code)] // the Settings card uses the next two widgets (next commits)
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let p = pal(ui.visuals());
     let enabled = ui.is_enabled();
@@ -374,7 +373,6 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 
 /// A bordered 176 pt button showing `current` and a chevron; it opens a menu (`menu` fills it with `menu_item`s, the
 /// popup closes on a click). Esc with it open closes only the popup (egui's Modal leaves Esc to an open popup).
-#[allow(dead_code)]
 pub fn text_dropdown(
     ui: &mut Ui,
     id_salt: impl Hash + std::fmt::Debug,
@@ -412,11 +410,13 @@ pub fn text_dropdown(
     );
     focus_ring(ui, &r, p);
     let r = tip(r, tooltip);
-    Popup::menu(&r).show(|ui| {
-        ui.set_min_width(MENU_W);
-        ui.spacing_mut().item_spacing.y = 2.0;
-        menu(ui);
-    });
+    Popup::menu(&r)
+        .align(egui::RectAlign::BOTTOM_END) // wider than the button: grows to the left, stays inside the card
+        .show(|ui| {
+            ui.set_min_width(MENU_W);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            menu(ui);
+        });
     r
 }
 

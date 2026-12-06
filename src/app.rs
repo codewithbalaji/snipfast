@@ -293,13 +293,7 @@ impl eframe::App for App<'_> {
                 let wayland = crate::perm::wayland_backend(frame);
                 #[cfg(not(target_os = "linux"))]
                 let wayland = false;
-                if home::ui(
-                    st,
-                    ui,
-                    handing_off,
-                    crate::window_allowed(self.cfg),
-                    wayland,
-                ) {
+                if home::ui(st, ui, handing_off, self.cfg, wayland) {
                     start = Some((crate::child_args(true, st.mode, st.delay), false));
                 }
                 None

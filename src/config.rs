@@ -15,6 +15,15 @@ pub enum ThemePref {
 }
 
 impl ThemePref {
+    pub fn egui(self) -> eframe::egui::ThemePreference {
+        use eframe::egui::ThemePreference as T;
+        match self {
+            ThemePref::System => T::System,
+            ThemePref::Light => T::Light,
+            ThemePref::Dark => T::Dark,
+        }
+    }
+
     /// Fixed strings; the only form in which a theme is ever written.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -315,7 +324,6 @@ pub fn patch(text: &str, old: &Config, new: &Config) -> Result<String, &'static 
 }
 
 /// Can the file be changed? Used when the Settings card opens: Err is a fixed message for its banner.
-#[allow(dead_code)] // the Settings card calls these (next commits)
 pub fn check_at(path: &Path) -> Result<Config, &'static str> {
     match read_text(path, true) {
         Ok(None) => Ok(Config::default()),
@@ -324,14 +332,12 @@ pub fn check_at(path: &Path) -> Result<Config, &'static str> {
     }
 }
 
-#[allow(dead_code)]
 pub fn check() -> Result<Config, &'static str> {
     check_at(&config_path().ok_or(NO_FOLDER)?)
 }
 
 /// Read the current file, let `f` change one field, write only that key. The only writer of config.toml: called only
 /// from the Settings card. Nothing is written when nothing changed or the file cannot be used.
-#[allow(dead_code)]
 pub fn set_at(path: &Path, f: impl FnOnce(&mut Config)) -> Result<Config, String> {
     let text = read_text(path, true).map_err(|_| CANNOT_USE)?;
     let old = match &text {
@@ -351,7 +357,6 @@ pub fn set_at(path: &Path, f: impl FnOnce(&mut Config)) -> Result<Config, String
     Ok(new)
 }
 
-#[allow(dead_code)]
 pub fn set(f: impl FnOnce(&mut Config)) -> Result<Config, String> {
     set_at(&config_path().ok_or(NO_FOLDER)?, f)
 }
