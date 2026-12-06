@@ -204,7 +204,7 @@ fn map_error(e: Error) -> CaptureError {
             CaptureError::Cancelled
         }
         Error::Response(_) | Error::Portal(PortalError::NotAllowed(_)) => {
-            CaptureError::Failed("Screenshot permission denied by the desktop portal.".into())
+            CaptureError::Failed("Screenshot permission denied by the desktop portal (see README: allow screenshots for Snip).".into())
         }
         Error::PortalNotFound(_) => no_portal(),
         Error::Zbus(zbus::Error::FDO(f))
