@@ -83,7 +83,7 @@
     <article><h3>Snip</h3><p>Capture an area, a window, a freeform shape or the whole screen. Add a delay of 0 to 30 seconds to catch a menu. The overlay covers every monitor.</p></article>
     <article><h3>Mark it up</h3><p>Pen, highlighter, eraser, rectangle, ellipse, line, arrow, crop, undo and redo. Copy the result or save it as PNG or JPG.</p></article>
     <article><h3>Copy the text</h3><p>The Text tool finds the lines of text in a snip with tesseract OCR. Copy all of it, or click one line to copy just that line.</p></article>
-    <article><h3>Record</h3><p>Record an area or a screen to an MP4 file, with the mouse cursor. There is no sound yet. This is new in 0.1.0, so see where it runs below.</p></article>
+    <article><h3>Record</h3><p>Record an area or a screen to an MP4 file with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (not yet checked on real sound hardware). See where it runs below.</p></article>
     <article><h3>Hotkey and tray</h3><p>Run <code>snipfast --daemon</code> for a tray icon and a global shortcut. The default is <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>.</p></article>
     <article><h3>Light and dark</h3><p>Follows your system theme, like this page.</p></article>
   </div>
@@ -166,7 +166,7 @@ gh attestation verify snipfast_{{VERSION}}_amd64.deb -R codewithbalaji/snipfast<
   <details><summary>Does it work on Wayland?</summary><p>Yes. It uses the desktop portals on Wayland (tested on GNOME) and RandR on X11.</p></details>
   <details><summary>Does it upload anything?</summary><p>No. SnipFast has no network code. The only links it opens are the source and author links in About, in your own browser, when you click them.</p></details>
   <details><summary>How do I copy text from a screenshot on Linux?</summary><p>Install <code>tesseract-ocr</code>, take a snip and choose the Text tool. SnipFast boxes each line of text. Click a line to copy it, or copy all of it. English only for now.</p></details>
-  <details><summary>How do I record my screen on Linux?</summary><p>Install the GStreamer packages from the README, switch SnipFast to Video, drag an area (or press Full) and press Start. The result is an MP4 file with the mouse cursor and no sound.</p></details>
+  <details><summary>How do I record my screen on Linux?</summary><p>Install the GStreamer packages from the README, switch SnipFast to Video, drag an area (or press Full) and press Start. The result is an MP4 file with the mouse cursor, and with sound if you switched it on in the bar.</p></details>
 </section>
 </main>
 
