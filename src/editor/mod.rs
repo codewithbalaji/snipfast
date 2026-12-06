@@ -301,9 +301,8 @@ impl EditorState {
         }
         if stale || self.tex.is_none() {
             let img = self.rendered.as_ref().unwrap_or(&self.doc.base); // None = rev 0 = the base
-            let (w, h) = img.dimensions();
             let limit = tex_limit(ctx.input(|i| i.max_texture_side));
-            let ci = tex_image(img, MonRect { x: 0, y: 0, w, h }, limit); // display only, the image is not resized
+            let ci = tex_image(img, None, limit); // display only, the image is not resized
             match &mut self.tex {
                 Some(t) => t.set(ci, Default::default()),
                 None => self.tex = Some(ctx.load_texture("snip", ci, Default::default())),
@@ -1294,6 +1293,16 @@ mod tests {
         st.fresh(&ctx);
         assert!(st.tex.is_some());
         assert_eq!(st.rendered_rev, Some(0));
+        assert!(
+            st.rendered.is_none(),
+            "rev 0 keeps no second copy of the base"
+        );
+        assert!(
+            matches!(st.flat(&ctx), Cow::Borrowed(_)),
+            "no crop: no copy"
+        );
+        let base = st.doc.base.clone();
+        assert!(*st.flat(&ctx) == base);
         st.doc.push(ops::Op::Stroke {
             pts: vec![[3.0, 3.0]],
             color: [255, 0, 0, 255],
@@ -1308,9 +1317,40 @@ mod tests {
         );
         assert_eq!(px, [255, 0, 0, 255]);
         assert_eq!(st.img_px(), [8, 8]);
+        assert!(st.doc.undo());
+        assert_eq!(
+            st.flat(&ctx).get_pixel(3, 3).0,
+            [1, 2, 3, 255],
+            "undone to no ops: re-rendered"
+        );
+        assert_eq!(st.rendered_rev, Some(st.doc.rev));
         edit(&mut st);
         assert_eq!(st.flat(&ctx).dimensions(), (4, 4), "cropped");
         assert_eq!(st.img_px(), [4, 4]);
+    }
+
+    #[test]
+    fn texture_is_downscaled_for_display_only_above_the_gpu_limit() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            max_texture_side: Some(1024),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |_| {}).drop_without_applying_deltas();
+        let img = RgbaImage::from_pixel(1100, 1100, Rgba([1, 2, 3, 255])); // egui's font atlas needs a limit of at least 1024
+        let mut st = EditorState::new(img, &cfg(false), &mut Clip::default(), Mode::Rect, 0);
+        st.fresh(&ctx);
+        assert_eq!(
+            st.tex.as_ref().unwrap().resolution(),
+            [1024, 1024],
+            "display copy"
+        );
+        assert_eq!(
+            st.flat(&ctx).dimensions(),
+            (1100, 1100),
+            "copy and save keep every pixel"
+        );
+        assert_eq!(st.img_px(), [1100, 1100]);
     }
 
     fn line(x: u32, y: u32, w: u32, h: u32) -> ocr::Line {

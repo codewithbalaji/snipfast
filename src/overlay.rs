@@ -237,11 +237,10 @@ fn finish(d: Drag, view: Rect, mon: &MonRect) -> Option<Selection> {
 /// Frozen slice of monitor `m` as a texture; downscaled (display only) if one side exceeds the GPU limit.
 fn load_slice(ctx: &egui::Context, shot: &Shot, m: &MonRect) -> egui::TextureHandle {
     let limit = tex_limit(ctx.input(|i| i.max_texture_side));
-    ctx.load_texture(
-        "shot",
-        tex_image(&shot.image, *m, limit),
-        Default::default(),
-    )
+    let (w, h) = shot.image.dimensions();
+    let whole = (m.x, m.y, m.w, m.h) == (0, 0, w, h); // single monitor: no crop copy
+    let ci = tex_image(&shot.image, (!whole).then_some(*m), limit);
+    ctx.load_texture("shot", ci, Default::default())
 }
 
 /// One monitor's overlay window (`i` = winit monitor index, `st.count()` > `i`). Called once per window per pass.

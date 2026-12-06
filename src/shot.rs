@@ -35,23 +35,24 @@ pub fn display_size(w: u32, h: u32, limit: u32) -> Option<(u32, u32)> {
     })
 }
 
-/// Texture pixels for area `r` of `img`, downscaled for display if a side exceeds `limit`. The whole image is read in
-/// place (no crop copy); a sub-area is cropped first.
-pub fn tex_image(img: &RgbaImage, r: MonRect, limit: u32) -> egui::ColorImage {
-    let whole = (r.x, r.y, r.w, r.h) == (0, 0, img.width(), img.height());
+/// Texture pixels for area `r` of `img` (None = all of it), downscaled for display if a side exceeds `limit`. Reads the
+/// image in place when it can: the whole image is never copied for upload, a sub-area is cropped (and clamped to the image).
+pub fn tex_image(img: &RgbaImage, r: Option<MonRect>, limit: u32) -> egui::ColorImage {
     let (cropped, owned);
-    let src = if whole {
-        img
-    } else {
-        cropped = imageops::crop_imm(img, r.x, r.y, r.w, r.h).to_image();
-        &cropped
+    let src = match r {
+        Some(r) => {
+            cropped = imageops::crop_imm(img, r.x, r.y, r.w, r.h).to_image();
+            &cropped
+        }
+        None => img,
     };
-    let (w, h, raw) = match display_size(r.w, r.h, limit) {
+    let (sw, sh) = src.dimensions(); // the real size: a rect past the edge is clamped by the crop
+    let (w, h, raw) = match display_size(sw, sh, limit) {
         Some((dw, dh)) => {
             owned = imageops::resize(src, dw, dh, imageops::FilterType::Triangle);
             (dw, dh, owned.as_raw())
         }
-        None => (r.w, r.h, src.as_raw()),
+        None => (sw, sh, src.as_raw()),
     };
     egui::ColorImage::from_rgba_unmultiplied([w as _, h as _], raw)
 }
@@ -483,14 +484,20 @@ mod tests {
     fn tex_image_whole_crop_and_downscale() {
         let src = RgbaImage::from_fn(8, 4, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
         let r = |x, y, w, h| MonRect { x, y, w, h };
-        let whole = tex_image(&src, r(0, 0, 8, 4), 100);
+        let whole = tex_image(&src, None, 100);
         assert_eq!(whole.resolution(), [8, 4]);
         assert_eq!(whole.pixels()[9].to_array(), [1, 1, 7, 255]);
-        let part = tex_image(&src, r(2, 1, 3, 2), 100);
+        let part = tex_image(&src, Some(r(2, 1, 3, 2)), 100);
         assert_eq!(part.resolution(), [3, 2]);
         assert_eq!(part.pixels()[0].to_array(), [2, 1, 7, 255]);
-        let small = tex_image(&src, r(0, 0, 8, 4), 4);
+        let small = tex_image(&src, None, 4);
         assert_eq!(small.resolution(), [4, 2], "display only");
+        let edge = tex_image(&src, Some(r(6, 2, 5, 5)), 100);
+        assert_eq!(
+            edge.resolution(),
+            [2, 2],
+            "a rect past the edge is clamped, no panic"
+        );
         assert_eq!(src.dimensions(), (8, 4), "source untouched");
     }
 
