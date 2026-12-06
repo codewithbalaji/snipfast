@@ -18,7 +18,7 @@ cargo build --release
 ./target/release/snip --daemon                  # Linux: tray icon and global hotkey (see "Daemon")
 ```
 
-`snip` with no `--capture` opens the main window (`snip --mode free --delay 5` preselects the dropdowns). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the toolbar switches between Rect, Window and Free, and Full snips the whole desktop at once. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
+`snip` with no `--capture` opens the main window in the Windows 11 Snipping Tool style, following the system light or dark theme (`snip --mode free --delay 5` preselects the dropdowns). Its toolbar has New, a photo/video toggle, a shape dropdown and a delay dropdown; the hint under it shows the shortcut (the daemon's hotkey, or Ctrl+N without one; the "..." menu has About). Press `+ New` (or Ctrl+N): the window closes and a new process takes the snip, so the window is not in the picture. In the overlay: drag to select, Esc to cancel; the floating toolbar has the photo/video toggle (switching restarts the capture in that mode), a shape menu (Rectangle, Window, Freeform, Full screen, which snips the whole desktop at once) and Close. Esc in an overlay that was started from the main window or from the editor's `+ New` brings the main window back (`--return`, set by snip itself; `--return` without `--capture` is a usage error).
 
 Editor: `+ New` with the same dropdowns, Pen, Highlighter, Eraser, Shapes (colour and size for the active tool), Crop (drag a new rectangle, then Apply or Enter; Cancel or Esc leaves it; a later crop can be larger again), Undo/Redo (Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z), Save (Ctrl+S), Copy (Ctrl+C) and Ctrl+N. Copy, Save and the automatic copy always use the annotated, cropped picture. With `auto_copy` on, the clipboard follows your edits: about a second after the last change, and again when you close the window or press `+ New`. If another program has taken the clipboard in the meantime, snip does not overwrite it, and the window then asks before it closes.
 
@@ -164,6 +164,10 @@ default_mode = "rect"
 | 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, the hotkey stopped while there is no tray, or the hotkey and the tray both stopped |
 
 On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
+
+## Third-party assets
+
+The toolbar icons are a subset of [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) 1.1.347 (MIT, Copyright (c) 2020 Microsoft Corporation). The subset fonts are in `assets/fonts/` with the licence text (`LICENSE-fluentui-system-icons.txt`, also shown in the About dialog). `scripts/build-icon-font.sh` rebuilds them from the pinned upstream commit (needs fonttools 4.69.1; a normal build needs neither Python nor a network). The UI text uses egui's built-in Ubuntu font.
 
 ## Privacy notes
 

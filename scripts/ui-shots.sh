@@ -41,6 +41,29 @@ DISPLAY=$D setsid openbox --config-file "$TMP/rc.xml" >/dev/null 2>&1 &
 PIDS+=($!)
 sleep 1
 
+# UI_CLICK="x,y;esc;x,y" (screen px of the Xephyr screen) clicks these points or presses Esc, 0.5 s apart, before the grab
+# (XTest via ctypes).
+click() {
+  [ -n "${UI_CLICK:-}" ] || return 0
+  DISPLAY=$D python3 -I -c '
+import ctypes, sys, time
+x11 = ctypes.CDLL("libX11.so.6"); xt = ctypes.CDLL("libXtst.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+d = x11.XOpenDisplay(None)
+for pt in sys.argv[1].split(";"):
+    if pt == "esc":
+        for down in (1, 0):
+            xt.XTestFakeKeyEvent(ctypes.c_void_p(d), 9, down, 0); x11.XFlush(ctypes.c_void_p(d)); time.sleep(0.1)
+        time.sleep(0.5)
+        continue
+    x, y = map(int, pt.split(","))
+    xt.XTestFakeMotionEvent(ctypes.c_void_p(d), -1, x, y, 0); x11.XFlush(ctypes.c_void_p(d)); time.sleep(0.3)
+    for down in (1, 0):
+        xt.XTestFakeButtonEvent(ctypes.c_void_p(d), 1, down, 0); x11.XFlush(ctypes.c_void_p(d)); time.sleep(0.1)
+    time.sleep(0.5)
+' "$UI_CLICK"
+}
+
 # run <seconds> <cmd...>: starts the command in its own group, waits, grabs the screen to $TMP/shot.png, stops it.
 run() {
   local wait="$1"
@@ -52,6 +75,7 @@ run() {
   local pid=$!
   PIDS+=("$pid")
   sleep "$wait"
+  click
   ffmpeg -loglevel error -y -f x11grab -video_size 1280x820 -i "$D" -frames:v 1 "$TMP/shot.png"
   kill -- "-$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
@@ -86,7 +110,9 @@ done
 
 left="$(comm -13 <(sort <<<"$daemons_before") <(pgrep -f 'snip --daemon' | sort) || true)"
 if [ -n "$left" ]; then
-  echo "a snip --daemon was left running (pids: $left); killing it" >&2
   kill $left || true
-  exit 1
+  case " $* " in
+    *" home "*) echo "note: the main window started its own daemon (pids: $left); killed it" >&2 ;;
+    *) echo "a snip --daemon was left running (pids: $left); killed it" >&2; exit 1 ;;
+  esac
 fi
