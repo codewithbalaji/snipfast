@@ -234,7 +234,68 @@ fn acquire_lock() -> io::Result<Option<File>> {
 // ---- hotkey threads ----
 
 /// Returns after starting a thread that sends `Snip` on each press, and `HotkeyGone` if it stops.
-fn start_hotkey(_hk: Hotkey, _tx: mpsc::Sender<Msg>) {}
+fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
+    std::thread::spawn(move || {
+        let why = if crate::platform::wayland() {
+            match pollster::block_on(portal_hotkey(hk, &tx)) {
+                Ok(()) => "session bus connection lost".to_string(), // a portal restart does NOT end the stream
+                Err(e) => e,
+            }
+        } else {
+            "not available yet".to_string()
+        };
+        let _ = tx.send(Msg::HotkeyGone(why));
+    });
+}
+
+/// 1..=4096 bytes, no NUL: the only form of an activation token that goes into a child's environment.
+pub fn valid_token(t: &str) -> Option<String> {
+    ((1..=4096).contains(&t.len()) && !t.contains('\0')).then(|| t.to_string())
+}
+
+fn token_from(
+    opts: &std::collections::HashMap<String, ashpd::zbus::wire::OwnedVariant>,
+) -> Option<String> {
+    opts.get("activation_token")
+        .and_then(|v| <&str>::try_from(v).ok())
+        .and_then(valid_token)
+}
+
+/// GNOME and KDE on Wayland: the GlobalShortcuts portal. Returns the reason text when it stops. No error text here
+/// carries a token. The `session` and the portal proxy live for the whole call.
+async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
+    use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+    use futures_util::StreamExt;
+    let e = |e: ashpd::Error| e.to_string();
+    let id = APP_ID
+        .parse::<ashpd::AppID>()
+        .map_err(|e| format!("portal registry: {e}"))?;
+    // First ashpd call on the shared connection, and the app id must match the installed .desktop file.
+    ashpd::register_host_app(id)
+        .await
+        .map_err(|e| format!("portal registry: {e}"))?;
+    let gs = GlobalShortcuts::new().await.map_err(e)?; // default connection, never `with_connection`
+    let session = gs.create_session(Default::default()).await.map_err(e)?;
+    let shortcut = NewShortcut::new("snip", "Start a snip").preferred_trigger(hk.portal().as_str());
+    let bound = gs
+        .bind_shortcuts(&session, &[shortcut], None, Default::default())
+        .await
+        .map_err(e)?
+        .response()
+        .map_err(e)?;
+    match bound.shortcuts().iter().find(|s| s.id() == "snip") {
+        None => return Err("the shortcut was not bound".into()),
+        Some(s) => eprintln!("snip: hotkey {}", s.trigger_description()),
+    }
+    let mut acts = gs.receive_activated().await.map_err(e)?;
+    while let Some(a) = acts.next().await {
+        // Not verified: whether the portal sends `Activated` only to the session owner. This process binds one session.
+        if a.shortcut_id() == "snip" && tx.send(Msg::Snip(token_from(a.options()))).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
 
 /// Returns false if the tray could not start.
 fn start_tray(_tx: mpsc::Sender<Msg>) -> bool {
@@ -346,6 +407,15 @@ mod tests {
     #[test]
     fn app_id_is_valid() {
         assert!(APP_ID.parse::<ashpd::AppID>().is_ok());
+    }
+
+    #[test]
+    fn token_validation() {
+        assert_eq!(valid_token("t"), Some("t".to_string()));
+        assert_eq!(valid_token(""), None);
+        assert_eq!(valid_token("a\0b"), None);
+        assert!(valid_token(&"x".repeat(4096)).is_some());
+        assert_eq!(valid_token(&"x".repeat(4097)), None);
     }
 
     #[test]
