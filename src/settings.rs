@@ -246,7 +246,8 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
     });
     if permission_row {
         row(ui, "Screenshot permission", |ui| {
-            if ui.button("Manage\u{2026}").clicked() {
+            let manage = egui::Button::new("Manage\u{2026}").min_size(egui::vec2(96.0, ui::CTRL_H));
+            if ui.add(manage).clicked() {
                 out = Some(Out::OpenPermission);
             }
         });
