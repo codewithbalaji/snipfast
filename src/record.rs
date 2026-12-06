@@ -35,7 +35,9 @@ const STOP_AFTER: Duration = Duration::from_secs(1);
 const NO_VIDEO_AFTER: Duration = Duration::from_secs(5);
 const FINISH_WAIT: Duration = Duration::from_secs(5);
 const TOKEN_MAX: u64 = 4096;
-/// About 4 h at 60 Hz (pipewiresrc counts source buffers) and 4 h at 30 fps (ximagesrc).
+/// Backstop if snip dies: pipewiresrc counts source buffers (about 4 h at 60 Hz, longer on a still screen), ximagesrc
+/// is 4 h at 30 fps. The live limit is `MAX_RECORDING`.
+const MAX_RECORDING: Duration = Duration::from_secs(4 * 3600);
 const PW_BUFFERS: u32 = 864_000;
 const X11_BUFFERS: u32 = 432_000;
 
@@ -143,7 +145,7 @@ fn pipeline(src: Source, rect: PxRect, mon: MonRect) -> Option<Vec<String>> {
 }
 
 /// The portal reports the stream size in compositor-logical px, optional and rounded, so only the aspect ratio can
-/// be compared with the monitor in screenshot px (1 % tolerance; a transposed size counts for rotated outputs).
+/// be compared with the monitor in screenshot px (1 % tolerance).
 /// Shortcut: two monitors of the same aspect are not told apart; use `position()` with xdg-output if recording
 /// across monitors ever matters.
 fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
@@ -153,7 +155,7 @@ fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
         return false;
     }
     let close = |a: i64, b: i64| (a - b).abs() * 100 <= a.max(b);
-    close(sw * mh, mw * sh) || close(sw * mw, mh * sh)
+    close(sw * mh, mw * sh)
 }
 
 /// ".mp4" is appended unless the extension is already mp4 (any case). An appended name that exists is refused: the
@@ -210,6 +212,13 @@ fn outcome(
 ) -> Result<String, String> {
     if bytes == 0 && stopped && up < NO_VIDEO_AFTER {
         return Err("Recording too short".into());
+    }
+    if bytes == 0 && up >= NO_VIDEO_AFTER {
+        return Err("No video arrived from the screen".into());
+    }
+    // Our stop, then the forced kill: the file is kept (more than 0 bytes) and fragmented.
+    if stopped && bytes > 0 && status.code().is_none() {
+        return Ok(format!("Saved {name}, but the last second may be missing"));
     }
     if !status.success() {
         return Err(match status.code() {
@@ -562,6 +571,8 @@ pub enum RecState {
         since: Instant,
         close_after: bool,
         stopped: bool,
+        /// The user closed the window while it was still Starting: report cancelled, not "too short".
+        cancelled: bool,
     },
     Done(Result<String, String>),
 }
@@ -580,6 +591,7 @@ impl RecState {
     pub fn exit_code(&self) -> u8 {
         match self {
             RecState::Done(Ok(_)) => crate::EXIT_DONE,
+            RecState::Done(Err(m)) if m == CANCELLED => crate::EXIT_CANCELLED,
             RecState::Done(Err(_)) => crate::EXIT_CAPTURE,
             _ => crate::EXIT_CANCELLED,
         }
@@ -693,6 +705,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                         since: Instant::now(),
                         close_after,
                         stopped: true,
+                        cancelled: true,
                     }
                 }
                 Ok(Ok(rec)) => RecState::Rec(rec),
@@ -724,6 +737,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                     since: Instant::now(),
                     close_after: true,
                     stopped: true,
+                    cancelled: false,
                 }
             } else {
                 let can_stop = rec.bytes() > 0 || rec.elapsed() >= STOP_AFTER;
@@ -737,13 +751,17 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                             .clicked();
                     });
                 });
-                if stop || (rec.bytes() == 0 && rec.elapsed() > NO_VIDEO_AFTER) {
+                if stop
+                    || rec.elapsed() >= MAX_RECORDING
+                    || (rec.bytes() == 0 && rec.elapsed() > NO_VIDEO_AFTER)
+                {
                     rec.stop();
                     RecState::Finishing {
                         rec,
                         since: Instant::now(),
                         close_after: false,
                         stopped: true,
+                        cancelled: false,
                     }
                 } else {
                     RecState::Rec(rec)
@@ -755,6 +773,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
             since,
             mut close_after,
             stopped,
+            cancelled,
         } => {
             if close_req {
                 hold(&ctx);
@@ -766,7 +785,11 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
             ctx.request_repaint_after(Duration::from_millis(100));
             if let Some(status) = rec.poll() {
                 close = close_after;
-                RecState::Done(finish(&mut rec, status, stopped))
+                RecState::Done(if cancelled && rec.bytes() == 0 {
+                    Err(CANCELLED.into())
+                } else {
+                    finish(&mut rec, status, stopped)
+                })
             } else {
                 if since.elapsed() > FINISH_WAIT {
                     rec.kill(); // the file is fragmented but still plays
@@ -776,6 +799,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                     since,
                     close_after,
                     stopped,
+                    cancelled,
                 }
             }
         }
@@ -921,10 +945,7 @@ mod tests {
             aspect_matches((1097, 617), hd),
             "rounded logical size at 1.75"
         );
-        assert!(
-            aspect_matches((864, 1536), hd),
-            "transposed (rotated output)"
-        );
+        assert!(!aspect_matches((864, 1536), hd), "transposed");
         assert!(!aspect_matches((1920, 1200), hd), "16:10");
         assert!(!aspect_matches((0, 0), hd) && !aspect_matches((1920, 1080), m(0, 0, 0, 0)));
         assert!(!aspect_matches((-1, 1080), hd));
@@ -986,13 +1007,28 @@ mod tests {
             o(ok, 0, 9, false),
             Err("No video arrived from the screen".into())
         );
-        assert!(o(bad, 0, 9, true).unwrap_err().contains("exit 2"));
+        let none = Err("No video arrived from the screen".into());
+        assert_eq!(o(bad, 0, 9, true), none);
+        assert_eq!(o(ExitStatus::from_raw(9), 0, 5, true), none);
         assert!(o(bad, 5, 9, true).unwrap_err().contains("exit 2"));
+        // Killed by a signal after our stop, with data: kept, exit 0.
+        assert_eq!(
+            o(ExitStatus::from_raw(9), 5, 9, true),
+            Ok("Saved a.mp4, but the last second may be missing".into())
+        );
         assert!(
-            o(ExitStatus::from_raw(9), 5, 9, true)
+            o(ExitStatus::from_raw(9), 5, 9, false)
                 .unwrap_err()
                 .contains("signal")
         );
+    }
+
+    #[test]
+    fn exit_codes() {
+        let e = |r| RecState::Done(r).exit_code();
+        assert_eq!(e(Ok("x".into())), crate::EXIT_DONE);
+        assert_eq!(e(Err("x".into())), crate::EXIT_CAPTURE);
+        assert_eq!(e(Err(CANCELLED.into())), crate::EXIT_CANCELLED);
     }
 
     // ---- token ----
