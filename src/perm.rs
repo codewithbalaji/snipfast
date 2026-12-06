@@ -366,7 +366,7 @@ pub fn card(
     ui.set_width(CARD_W);
     ui.spacing_mut().item_spacing.y = 8.0;
     crate::about::semibold(ui, "Screenshot permission", p);
-    ui.label(RichText::new(CONSENT).color(p.text_dim));
+    ui.label(CONSENT);
     if st.perm == Some(Perm::No) {
         ui.label("You turned this off earlier.");
     }
@@ -382,10 +382,17 @@ pub fn card(
         ui.label(RichText::new(what).color(p.text_dim));
         ui.label(RichText::new(cmd).monospace().size(12.0));
     }
+    if !wayland_backend && st.perm != Some(Perm::Yes) {
+        // XWayland windows can be clicked by any X11 client, so the buttons are not offered there.
+        ui.label(
+            RichText::new("This window is not on the Wayland backend, so it cannot change the permission. Use the command above.")
+                .color(p.text_dim),
+        );
+    }
     if let Some(e) = &st.err {
         ui.label(
             RichText::new(format!(
-                "Could not save it: {e} Use the command above instead."
+                "Could not save it: {e}. Use the command above instead."
             ))
             .color(p.accent),
         );
@@ -482,7 +489,7 @@ fn failure_window(p: Perm) -> Choice {
         .with_title("SnipFast")
         .with_app_id(APP_ID)
         .with_icon(crate::brand::window_icon())
-        .with_inner_size([CARD_W + 40.0, 420.0])
+        .with_inner_size([CARD_W + 40.0, 490.0])
         .with_resizable(false);
     let res = eframe::run_ui_native(
         "snipfast",

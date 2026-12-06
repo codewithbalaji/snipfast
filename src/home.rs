@@ -186,17 +186,14 @@ pub fn ui(
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {
                         #[cfg(target_os = "linux")]
-                        if crate::platform::wayland()
-                            && ui::menu_item(
-                                ui,
-                                Some(ui::CAMERA),
-                                "Screenshot permission...",
-                                false,
-                            )
-                            .clicked()
-                        {
-                            st.onboard_rx = None;
-                            st.perm = Some(crate::perm::CardState::checking());
+                        if crate::platform::wayland() {
+                            ui.set_min_width(250.0); // the longer entry must not touch the edge
+                            if ui::menu_item(ui, Some(ui::CAMERA), "Screenshot permission", false)
+                                .clicked()
+                            {
+                                st.onboard_rx = None;
+                                st.perm = Some(crate::perm::CardState::checking());
+                            }
                         }
                         if ui::menu_item(ui, Some(ui::ABOUT), "About", false).clicked() {
                             st.about = true;
