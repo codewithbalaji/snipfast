@@ -16,6 +16,16 @@ pub struct Clip {
     /// First error from a serving thread that already ended, until `take_error` hands it out.
     #[cfg(target_os = "linux")]
     failed: Option<String>,
+    /// The last copy was OCR text. Automatic image copies must not replace it (`owns` is false until the next image copy).
+    /// Linux: set when the thread starts; a text thread that fails leaves `owns` false, which is the safe side.
+    /// Windows: set only after the copy succeeded.
+    text_last: bool,
+}
+
+/// What a copy puts on the clipboard.
+enum Payload {
+    Image(ImageData<'static>),
+    Text(String),
 }
 
 fn image_data(img: &RgbaImage) -> ImageData<'static> {
@@ -26,10 +36,10 @@ fn image_data(img: &RgbaImage) -> ImageData<'static> {
     }
 }
 
-/// Set the image and, on Linux, block serving it until another app replaces it.
+/// Set the payload and, on Linux, block serving it until another app replaces it.
 /// `history == false` asks clipboard managers (Linux) / Windows clipboard history not to keep it.
 /// Windows cloud sync is always excluded (S1).
-fn set_image(data: ImageData<'static>, history: bool) -> Result<(), String> {
+fn set(p: Payload, history: bool) -> Result<(), String> {
     let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
     let set = {
@@ -43,15 +53,20 @@ fn set_image(data: ImageData<'static>, history: bool) -> Result<(), String> {
         let s = cb.set().exclude_from_cloud();
         if history { s } else { s.exclude_from_history() }
     };
-    set.image(data).map_err(|e| e.to_string())
+    match p {
+        Payload::Image(data) => set.image(data),
+        Payload::Text(t) => set.text(t),
+    }
+    .map_err(|e| e.to_string())
 }
 
 impl Clip {
     /// Track a new serving thread. Errors from older, ended copies are dropped: they must not mark this one failed.
     #[cfg(target_os = "linux")]
-    fn start(&mut self, h: Serving) {
+    fn start(&mut self, text: bool, h: Serving) {
         drain_finished(&mut self.serving, &mut self.failed);
         self.failed = None;
+        self.text_last = text;
         self.serving.push(h);
     }
 
@@ -59,14 +74,27 @@ impl Clip {
     /// one first when we set again in-process, and `wait_exit` must join whichever still serves.
     /// Failures show up later through `take_error`.
     pub fn copy(&mut self, img: &RgbaImage, history: bool) -> Result<(), String> {
-        let data = image_data(img);
+        self.copy_payload(Payload::Image(image_data(img)), history)
+    }
+
+    /// Same rules as `copy` for text (clipboard history, Windows cloud exclusion). Never logged (S15).
+    pub fn copy_text(&mut self, text: String, history: bool) -> Result<(), String> {
+        self.copy_payload(Payload::Text(text), history)
+    }
+
+    fn copy_payload(&mut self, p: Payload, history: bool) -> Result<(), String> {
+        let text = matches!(p, Payload::Text(_));
         #[cfg(target_os = "linux")]
         {
-            self.start(std::thread::spawn(move || set_image(data, history)));
+            self.start(text, std::thread::spawn(move || set(p, history)));
             Ok(())
         }
         #[cfg(windows)]
-        set_image(data, history)
+        {
+            set(p, history)?;
+            self.text_last = text;
+            Ok(())
+        }
     }
 
     /// Some(err) if a serving thread already ended with an error (e.g. no display). Other end states give None.
@@ -82,15 +110,16 @@ impl Clip {
 
     /// True while a copy of ours is still the clipboard owner (Linux: a serving thread has not ended, which happens
     /// when another app takes the clipboard). Automatic copies check this so they never overwrite something the user
-    /// copied elsewhere. Windows: always true (not tracked; M3 replaces it with the clipboard sequence number).
+    /// copied elsewhere, and false after a text copy so they never replace OCR text. Windows: otherwise always true
+    /// (not tracked; M3 replaces it with the clipboard sequence number).
     pub fn owns(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         {
             drain_finished(&mut self.serving, &mut self.failed);
-            !self.serving.is_empty()
+            !self.text_last && !self.serving.is_empty()
         }
         #[cfg(windows)]
-        true
+        !self.text_last
     }
 
     /// After `run_native`: keep serving the last copy until another app takes the clipboard.
@@ -212,12 +241,13 @@ mod tests {
             }
             let mut clip = Clip {
                 serving: vec![bad],
-                failed: None,
+                ..Default::default()
             };
             let (tx, rx) = mpsc::channel::<()>();
-            clip.start(std::thread::spawn(move || {
-                rx.recv().map_err(|e| e.to_string())
-            }));
+            clip.start(
+                false,
+                std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())),
+            );
             assert_eq!((clip.serving.len(), clip.take_error()), (1, None));
             drop(tx);
             clip.wait_exit(1);
@@ -228,9 +258,10 @@ mod tests {
             let mut clip = Clip::default();
             assert!(!clip.owns());
             let (tx, rx) = mpsc::channel::<()>();
-            clip.start(std::thread::spawn(move || {
-                rx.recv().map_err(|e| e.to_string())
-            }));
+            clip.start(
+                false,
+                std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())),
+            );
             assert!(clip.owns());
             drop(tx); // the thread ends (and fails, as the sender is gone): another app took the clipboard
             let t = Instant::now();
@@ -242,6 +273,29 @@ mod tests {
                 clip.take_error().is_some(),
                 "owns() must not swallow the error take_error reports"
             );
+        }
+
+        #[test]
+        fn owns_is_false_after_a_text_copy() {
+            // Fake serving threads only: no real clipboard.
+            let mut clip = Clip::default();
+            let (tx, rx) = mpsc::channel::<()>();
+            clip.start(
+                true,
+                std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())),
+            );
+            assert!(
+                !clip.owns(),
+                "text must not be replaced by an automatic copy"
+            );
+            let (tx2, rx2) = mpsc::channel::<()>();
+            clip.start(
+                false,
+                std::thread::spawn(move || rx2.recv().map_err(|e| e.to_string())),
+            );
+            assert!(clip.owns(), "a later image copy owns the clipboard again");
+            drop((tx, tx2));
+            clip.wait_exit(1);
         }
 
         #[test]
