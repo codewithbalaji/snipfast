@@ -6,15 +6,22 @@ use crate::config::Config;
 use crate::export;
 use eframe::egui::{self, Event, Id, Key, Modifiers, Rect, Vec2, ViewportCommand as VC};
 use image::RgbaImage;
+use ops::Doc;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub struct EditorState {
-    img: RgbaImage,
+    doc: Doc,
+    /// `render(&doc)` at `rendered_rev`; the only source of pixels (see `fresh`).
+    rendered: RgbaImage,
+    rendered_rev: Option<u64>,
     tex: Option<egui::TextureHandle>,
-    copied: bool,
-    saved: bool,
+    /// (rev, history flag) of the last copy that was started. None after a failed serving thread.
+    copied: Option<(u64, bool)>,
+    /// Debounce for the idle re-copy only: the rev an automatic copy was last tried for.
+    copy_tried_rev: Option<u64>,
+    saved_rev: Option<u64>,
     discard_confirmed: bool,
     confirm_close: bool,
     status: String,
@@ -36,8 +43,10 @@ enum CloseAction {
     Block,
 }
 
-fn close_action(st: &EditorState) -> CloseAction {
-    if st.save_rx.is_some() {
+fn close_action(st: &EditorState, handing_off: bool) -> CloseAction {
+    if handing_off {
+        CloseAction::Allow // New was pressed and the flush already ran; nothing may keep this window open
+    } else if st.save_rx.is_some() {
         CloseAction::Block // closing now would drop the save silently
     } else if st.needs_discard_prompt() {
         CloseAction::Prompt
@@ -54,13 +63,35 @@ fn should_resend(resent: bool, target: Option<Vec2>, fullscreen: Option<bool>, s
     differs(t) && overlay.is_none_or(differs)
 }
 
+/// Idle re-copy after an edit: automatic copies need `auto_copy`, a clipboard we still own (else we would overwrite
+/// something the user copied elsewhere), a rev not yet tried (a failed copy is not retried forever) and 1 s without edits.
+fn idle_copy_due(auto: bool, owns: bool, tried: Option<u64>, rev: u64, idle: Duration) -> bool {
+    auto && owns && tried != Some(rev) && idle >= Duration::from_secs(1)
+}
+
+/// Copy owed at close or New: None = nothing to do, Some(history flag) = copy now with that flag.
+/// Like the idle copy it only runs while we own the clipboard. A rev not yet copied is copied with the user's
+/// history setting; an idle copy of the current rev (history excluded) is copied once more when history is wanted.
+fn flush_copy(auto: bool, hist: bool, rev: u64, copied: Option<(u64, bool)>, owns: bool) -> Option<bool> {
+    if !auto || !owns {
+        return None;
+    }
+    match copied {
+        Some((r, h)) if r == rev => (hist && !h).then_some(true),
+        _ => Some(hist),
+    }
+}
+
 impl EditorState {
     pub fn new(img: RgbaImage, cfg: &Config, clip: &mut Clip) -> Self {
         let mut st = EditorState {
-            img,
+            rendered: img.clone(),
+            rendered_rev: Some(0),
+            doc: Doc::new(img),
             tex: None,
-            copied: false,
-            saved: false,
+            copied: None,
+            copy_tried_rev: None,
+            saved_rev: None,
             discard_confirmed: false,
             confirm_close: false,
             status: cfg.warning.clone().unwrap_or_default(),
@@ -71,30 +102,73 @@ impl EditorState {
             started: None,
         };
         if cfg.auto_copy {
-            st.copy(clip, cfg);
+            // First auto-copy (M1): the unedited base, with the user's history setting. `rendered` is the base at rev 0.
+            let first = render::flatten(&st.doc, &st.rendered);
+            st.start_copy(clip, &first, cfg.clipboard_history);
         }
         st
     }
 
-    fn copy(&mut self, clip: &mut Clip, cfg: &Config) {
-        match clip.copy(&self.img, cfg.clipboard_history) {
+    /// Render and upload when the doc changed since the last render (or there is no texture yet).
+    /// Every pixel consumer (canvas, copy, save, idle copy, flush) goes through here, so none sees a stale image.
+    fn fresh(&mut self, ctx: &egui::Context) {
+        let stale = self.rendered_rev != Some(self.doc.rev);
+        if stale {
+            self.rendered = render::render(&self.doc);
+            self.rendered_rev = Some(self.doc.rev);
+        }
+        if stale || self.tex.is_none() {
+            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                [self.rendered.width() as _, self.rendered.height() as _],
+                self.rendered.as_raw(),
+            );
+            match &mut self.tex {
+                Some(t) => t.set(ci, Default::default()),
+                None => self.tex = Some(ctx.load_texture("snip", ci, Default::default())),
+            }
+        }
+    }
+
+    /// The image to copy or save: the current rev, cropped.
+    fn flat(&mut self, ctx: &egui::Context) -> RgbaImage {
+        self.fresh(ctx);
+        render::flatten(&self.doc, &self.rendered)
+    }
+
+    /// Start a copy of `img`, which must be the current rev (see `flat`). Records the rev actually copied.
+    fn start_copy(&mut self, clip: &mut Clip, img: &RgbaImage, history: bool) {
+        let rev = self.doc.rev;
+        self.copy_tried_rev = Some(rev);
+        match clip.copy(img, history) {
             Ok(()) => {
-                self.copied = true;
+                self.copied = Some((rev, history));
                 self.status = "Copied".into();
             }
             Err(e) => self.status = e,
         }
     }
 
-    /// Unsaved and uncopied work is about to be closed (and the user has not already agreed).
-    fn needs_discard_prompt(&self) -> bool {
-        !self.copied && !self.saved && !self.discard_confirmed
+    /// Close and New: the final state goes to the clipboard before the discard prompt is considered.
+    fn flush(&mut self, ctx: &egui::Context, clip: &mut Clip, cfg: &Config) {
+        let owns = clip.owns();
+        if let Some(history) = flush_copy(cfg.auto_copy, cfg.clipboard_history, self.doc.rev, self.copied, owns) {
+            let img = self.flat(ctx);
+            self.start_copy(clip, &img, history);
+        }
     }
 
+    /// Unsaved and uncopied work is about to be closed (and the user has not already agreed).
+    fn needs_discard_prompt(&self) -> bool {
+        let rev = Some(self.doc.rev);
+        !self.discard_confirmed && self.copied.map(|c| c.0) != rev && self.saved_rev != rev
+    }
+
+    /// Size of the picture shown (the crop, else the whole base), in px.
     pub fn img_px(&self) -> [u32; 2] {
-        [self.img.width(), self.img.height()]
+        self.doc.crop().map_or_else(|| [self.doc.base.width(), self.doc.base.height()], |c| [c.w, c.h])
     }
 }
+
 
 /// Window size in points: the image at 1 physical px = 1 px plus room for the bar, within 80% of the monitor.
 pub fn editor_size(img_px: [u32; 2], ppp: f32, mon_pt: Option<Vec2>) -> Vec2 {
@@ -123,11 +197,18 @@ fn save_to(img: &RgbaImage, chosen: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config) {
+/// `handing_off`: New was pressed and the window is about to close. Shortcuts and Copy are ignored then.
+pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config, handing_off: bool) {
     let ctx = ui.ctx().clone();
     if let Some(e) = clip.take_error() {
-        st.copied = false; // the serving thread failed, so the snip is not on the clipboard
+        st.copied = None; // the serving thread failed, so the snip is not on the clipboard
         st.status = e;
+    }
+    if idle_copy_due(cfg.auto_copy, clip.owns(), st.copy_tried_rev, st.doc.rev, st.doc.changed.elapsed()) {
+        let img = st.flat(&ctx);
+        st.start_copy(clip, &img, false); // idle copies never ask to be kept in clipboard history
+    } else if cfg.auto_copy && st.copy_tried_rev != Some(st.doc.rev) {
+        ctx.request_repaint_after(Duration::from_millis(250)); // wake up for the idle re-copy
     }
     if st.target.is_none() {
         // `--mode full` starts here without a morph. A new window may not know its monitor on frame 1:
@@ -147,32 +228,34 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         ctx.send_viewport_cmd(VC::InnerSize(st.target.unwrap_or(size)));
     }
 
-    let (copy_ev, save_key) = ui.input_mut(|i| {
-        (i.events.iter().any(|e| matches!(e, Event::Copy)), i.consume_key(Modifiers::COMMAND, Key::S))
-    });
+    let keys = !handing_off && !ctx.egui_wants_keyboard_input();
+    let (copy_ev, save_key) = if keys {
+        ui.input_mut(|i| (i.events.iter().any(|e| matches!(e, Event::Copy)), i.consume_key(Modifiers::COMMAND, Key::S)))
+    } else {
+        (false, false)
+    };
     let mut save = save_key;
     egui::Panel::top("editor_bar").show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() || copy_ev {
-                st.copy(clip, cfg);
+                let img = st.flat(&ctx);
+                st.start_copy(clip, &img, cfg.clipboard_history);
             }
             save |= ui.button("Save").clicked();
             ui.label(&st.status);
         });
     });
     egui::CentralPanel::default().show(ui, |ui| {
+        st.fresh(&ctx);
+        let Some(tex) = &st.tex else { return };
         let ppp = ctx.pixels_per_point();
-        let tex = st
-            .tex
-            .get_or_insert_with(|| {
-                let ci = egui::ColorImage::from_rgba_unmultiplied([st.img.width() as _, st.img.height() as _], st.img.as_raw());
-                ctx.load_texture("snip", ci, Default::default())
-            })
-            .clone();
+        let [bw, bh] = [st.doc.base.width() as f32, st.doc.base.height() as f32];
+        let [cw, ch] = st.img_px().map(|v| v as f32);
+        let (cx, cy) = st.doc.crop().map_or((0.0, 0.0), |c| (c.x as f32, c.y as f32));
+        let uv = Rect::from_min_max(egui::pos2(cx / bw, cy / bh), egui::pos2((cx + cw) / bw, (cy + ch) / bh));
         let avail = ui.available_rect_before_wrap();
-        let nat = Vec2::new(st.img.width() as f32, st.img.height() as f32) / ppp;
+        let nat = Vec2::new(cw, ch) / ppp;
         let scale = (avail.width() / nat.x).min(avail.height() / nat.y).min(1.0);
-        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(tex.id(), Rect::from_center_size(avail.center(), nat * scale), uv, egui::Color32::WHITE);
     });
 
@@ -183,9 +266,10 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
         match rx.try_recv() {
             Ok(Some(p)) => {
                 st.save_rx = None;
-                match save_to(&st.img, &p) {
+                let img = st.flat(&ctx);
+                match save_to(&img, &p) {
                     Ok(done) => {
-                        st.saved = true;
+                        st.saved_rev = Some(st.doc.rev);
                         st.status = format!("Saved to {}", done.display());
                     }
                     Err(e) => st.status = e,
@@ -202,7 +286,10 @@ pub fn ui(st: &mut EditorState, ui: &mut egui::Ui, clip: &mut Clip, cfg: &Config
 
     // R2: Discard sets discard_confirmed, so the Close it sends is not cancelled again.
     if ctx.input(|i| i.viewport().close_requested()) {
-        match close_action(st) {
+        if !handing_off {
+            st.flush(&ctx, clip, cfg); // before the prompt check: the user's last stroke may already be on the clipboard
+        }
+        match close_action(st, handing_off) {
             CloseAction::Allow => {}
             CloseAction::Prompt => {
                 ctx.send_viewport_cmd(VC::CancelClose);
@@ -262,32 +349,122 @@ mod tests {
         assert_eq!(editor_size([4000, 4000], 1.0, None), Vec2::new(900.0, 600.0));
     }
 
+    fn state() -> EditorState {
+        let img = RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255]));
+        EditorState::new(img, &cfg(false), &mut Clip::default()) // auto_copy off: never touches the clipboard
+    }
+    fn edit(st: &mut EditorState) {
+        st.doc.push(ops::Op::Crop(crate::shot::PxRect { x: 0, y: 0, w: 4, h: 4 }));
+    }
+
     #[test]
     fn discard_prompt_rules() {
-        let img = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
-        let mut st = EditorState::new(img.clone(), &cfg(false), &mut Clip::default());
+        let mut st = state();
         assert!(st.needs_discard_prompt());
         st.discard_confirmed = true;
         assert!(!st.needs_discard_prompt());
         // A copied snip closes silently.
         st.discard_confirmed = false;
-        st.copied = true;
+        st.copied = Some((st.doc.rev, false));
         assert!(!st.needs_discard_prompt());
     }
 
     #[test]
+    fn discard_prompt_follows_revs() {
+        let mut st = state();
+        st.copied = Some((0, true));
+        assert!(!st.needs_discard_prompt());
+        edit(&mut st); // rev 1 was neither copied nor saved
+        assert!(st.needs_discard_prompt());
+        st.saved_rev = Some(st.doc.rev);
+        assert!(!st.needs_discard_prompt());
+        edit(&mut st);
+        assert!(st.needs_discard_prompt());
+        st.doc.undo(); // undo is a new rev too, so the saved state does not count
+        assert!(st.needs_discard_prompt());
+        st.copied = None; // failed copy
+        st.saved_rev = None;
+        assert!(st.needs_discard_prompt());
+    }
+
+    #[test]
     fn close_action_rules() {
-        let img = RgbaImage::from_pixel(2, 2, Rgba([1, 2, 3, 255]));
-        let mut st = EditorState::new(img, &cfg(false), &mut Clip::default());
-        assert_eq!(close_action(&st), CloseAction::Prompt);
+        let mut st = state();
+        assert_eq!(close_action(&st, false), CloseAction::Prompt);
         // R2: Discard sets discard_confirmed, the Close it sends must go through.
         st.discard_confirmed = true;
-        assert_eq!(close_action(&st), CloseAction::Allow);
+        assert_eq!(close_action(&st, false), CloseAction::Allow);
         // A pending save dialog blocks the close whatever else is true.
         st.save_rx = Some(mpsc::channel().1);
-        assert_eq!(close_action(&st), CloseAction::Block);
+        assert_eq!(close_action(&st, false), CloseAction::Block);
         st.discard_confirmed = false;
-        assert_eq!(close_action(&st), CloseAction::Block);
+        assert_eq!(close_action(&st, false), CloseAction::Block);
+    }
+
+    #[test]
+    fn close_action_allows_while_handing_off() {
+        let mut st = state();
+        assert_eq!(close_action(&st, true), CloseAction::Allow, "prompt due, still allowed");
+        st.save_rx = Some(mpsc::channel().1);
+        assert_eq!(close_action(&st, true), CloseAction::Allow, "handoff beats a pending save");
+        assert_eq!(close_action(&st, false), CloseAction::Block);
+    }
+
+    #[test]
+    fn idle_copy_due_rules() {
+        let (s0, s1, s2) = (Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2));
+        assert!(idle_copy_due(true, true, None, 1, s1));
+        assert!(idle_copy_due(true, true, Some(0), 1, s2));
+        assert!(!idle_copy_due(false, true, None, 1, s2), "auto_copy off");
+        assert!(!idle_copy_due(true, false, None, 1, s2), "clipboard no longer ours");
+        assert!(!idle_copy_due(true, true, Some(1), 1, s2), "already tried (or failed): no retry loop");
+        assert!(!idle_copy_due(true, true, None, 1, s0), "still editing");
+        assert!(!idle_copy_due(true, true, None, 1, Duration::from_millis(999)));
+    }
+
+    #[test]
+    fn flush_copy_rules() {
+        // auto_copy off, or not our clipboard: never.
+        assert_eq!(flush_copy(false, true, 3, None, true), None);
+        assert_eq!(flush_copy(true, true, 3, None, false), None);
+        assert_eq!(flush_copy(true, true, 3, Some((2, true)), false), None);
+        // Current rev not copied yet: copy with the user's history setting.
+        assert_eq!(flush_copy(true, true, 3, Some((2, true)), true), Some(true));
+        assert_eq!(flush_copy(true, false, 3, Some((2, false)), true), Some(false));
+        assert_eq!(flush_copy(true, false, 3, None, true), Some(false), "failed copy: try again at close");
+        // Idle copy of this rev (history excluded) + history wanted: one more copy with history.
+        assert_eq!(flush_copy(true, true, 3, Some((3, false)), true), Some(true));
+        assert_eq!(flush_copy(true, false, 3, Some((3, false)), true), None, "history not wanted");
+        // Already copied with history.
+        assert_eq!(flush_copy(true, true, 3, Some((3, true)), true), None);
+    }
+
+    #[test]
+    fn rev1_a_flushed_stroke_closes_without_a_prompt() {
+        let mut st = state();
+        edit(&mut st);
+        assert_eq!(close_action(&st, false), CloseAction::Prompt, "before the flush");
+        let hist = flush_copy(true, true, st.doc.rev, st.copied, true).expect("the new rev is owed a copy");
+        st.copied = Some((st.doc.rev, hist)); // what start_copy records (no real clipboard in tests)
+        assert_eq!(close_action(&st, false), CloseAction::Allow);
+    }
+
+    #[test]
+    fn fresh_renders_only_when_the_rev_changed() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.fresh(&ctx);
+        assert!(st.tex.is_some());
+        assert_eq!(st.rendered_rev, Some(0));
+        st.doc.push(ops::Op::Stroke { pts: vec![[3.0, 3.0]], color: [255, 0, 0, 255], width: 4.0 });
+        assert_ne!(st.rendered_rev, Some(st.doc.rev));
+        let flat = st.flat(&ctx);
+        assert_eq!(st.rendered_rev, Some(st.doc.rev), "flat never returns a stale image");
+        assert_eq!(flat.get_pixel(3, 3).0, [255, 0, 0, 255]);
+        assert_eq!(st.img_px(), [8, 8]);
+        edit(&mut st);
+        assert_eq!(st.flat(&ctx).dimensions(), (4, 4), "cropped");
+        assert_eq!(st.img_px(), [4, 4]);
     }
 
     #[test]

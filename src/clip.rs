@@ -76,6 +76,19 @@ impl Clip {
         None
     }
 
+    /// True while a copy of ours is still the clipboard owner (Linux: a serving thread has not ended, which happens
+    /// when another app takes the clipboard). Automatic copies check this so they never overwrite something the user
+    /// copied elsewhere. Windows: always true (not tracked; M3 replaces it with the clipboard sequence number).
+    pub fn owns(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            drain_finished(&mut self.serving, &mut self.failed);
+            !self.serving.is_empty()
+        }
+        #[cfg(windows)]
+        true
+    }
+
     /// After `run_native`: keep serving the last copy until another app takes the clipboard.
     /// `max_mins > 0` gives up after that long (process exit then drops the clipboard; nothing is cleared).
     pub fn wait_exit(&mut self, max_mins: u32) {
@@ -190,6 +203,22 @@ mod tests {
             assert_eq!((clip.serving.len(), clip.take_error()), (1, None));
             drop(tx);
             clip.wait_exit(1);
+        }
+
+        #[test]
+        fn owns_while_a_serving_thread_runs_and_keeps_its_error() {
+            let mut clip = Clip::default();
+            assert!(!clip.owns());
+            let (tx, rx) = mpsc::channel::<()>();
+            clip.start(std::thread::spawn(move || rx.recv().map_err(|e| e.to_string())));
+            assert!(clip.owns());
+            drop(tx); // the thread ends (and fails, as the sender is gone): another app took the clipboard
+            let t = Instant::now();
+            while clip.owns() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!clip.owns());
+            assert!(clip.take_error().is_some(), "owns() must not swallow the error take_error reports");
         }
 
         #[test]

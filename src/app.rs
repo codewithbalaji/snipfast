@@ -110,7 +110,7 @@ impl eframe::App for App<'_> {
                 None
             }
             Stage::Editor(st) => {
-                editor::ui(st, ui, self.clip, self.cfg);
+                editor::ui(st, ui, self.clip, self.cfg, handing_off);
                 None
             }
             Stage::Overlay { st, shot } => match overlay::ui(st, ui, shot) {
