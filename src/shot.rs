@@ -12,7 +12,8 @@ pub struct Shot {
     pub windows: Option<Vec<PxRect>>,
 }
 
-/// Largest texture side egui-wgpu asks the GPU for (egui-wgpu setup.rs `required_limits`).
+/// Largest texture side we upload. egui_glow panics above GL_MAX_TEXTURE_SIZE (driver value, 8192 on older
+/// GPUs, 16384+ on current ones); 8192 is the common floor for desktop GL. Not verified on a GPU below 8192.
 pub const MAX_TEX: u32 = 8192;
 
 pub fn fits(w: u32, h: u32) -> bool {
