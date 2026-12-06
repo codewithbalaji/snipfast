@@ -360,8 +360,8 @@ impl ksni::Tray for SnipFastTray {
     fn title(&self) -> String {
         "SnipFast".into()
     }
-    fn icon_name(&self) -> String {
-        "applets-screenshooter-symbolic".into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        crate::brand::tray_icons()
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         let _ = self.tx.send(Msg::Snip(None));

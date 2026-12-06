@@ -1,4 +1,5 @@
 mod app;
+mod brand;
 #[cfg(target_os = "linux")]
 mod child;
 mod clip;
@@ -277,6 +278,7 @@ fn show_error(msg: &str) {
     let viewport = egui::ViewportBuilder::default()
         .with_title("SnipFast")
         .with_app_id(APP_ID)
+        .with_icon(crate::brand::window_icon())
         .with_inner_size([440.0, 140.0])
         .with_resizable(false);
     let res = eframe::run_ui_native(
@@ -366,6 +368,7 @@ fn run_capture(args: Args) -> ExitCode {
         let vp = egui::ViewportBuilder::default()
             .with_title("SnipFast")
             .with_app_id(APP_ID)
+            .with_icon(crate::brand::window_icon())
             .with_inner_size([900.0, 600.0]);
         (app::App::editor(img, args, &cfg, &mut out, &mut clip), vp)
     } else {
@@ -428,6 +431,7 @@ fn run_home(args: Args) -> ExitCode {
     let viewport = egui::ViewportBuilder::default()
         .with_title("SnipFast")
         .with_app_id(APP_ID)
+        .with_icon(crate::brand::window_icon())
         .with_inner_size([836.0, 570.0]);
     let res = eframe::run_native(
         "snipfast",

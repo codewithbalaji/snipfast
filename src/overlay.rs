@@ -100,6 +100,7 @@ pub fn viewport(i: usize) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title("SnipFast")
         .with_app_id(crate::APP_ID)
+        .with_icon(crate::brand::window_icon())
         .with_decorations(false)
         .with_monitor(i)
         .with_window_level(egui::WindowLevel::AlwaysOnTop)
