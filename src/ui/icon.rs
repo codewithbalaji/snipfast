@@ -53,6 +53,12 @@ pub const ELLIPSE: Icon = regular(0xF2BB);
 pub const LINE: Icon = regular(0xF4E0);
 pub const ARROW: Icon = regular(0xE12E);
 pub const ABOUT: Icon = regular(0xF4A3);
+pub const RECORD: Icon = filled(0xF66B);
+pub const STOP: Icon = filled(0xF742);
+pub const MIC: Icon = regular(0xE7F9);
+pub const MIC_OFF: Icon = regular(0xE7FE);
+pub const SPEAKER: Icon = regular(0xEB42);
+pub const SPEAKER_OFF: Icon = regular(0xEB4F);
 
 /// Every icon with its manifest name (a test checks these against fluent-icons.txt; the gallery lists them).
 #[allow(dead_code)]
@@ -88,6 +94,12 @@ pub const ALL: &[(&str, Icon)] = &[
     ("line", LINE),
     ("arrow", ARROW),
     ("about", ABOUT),
+    ("m61-record", RECORD),
+    ("m61-stop", STOP),
+    ("m61-mic", MIC),
+    ("m61-mic-off", MIC_OFF),
+    ("m61-speaker", SPEAKER),
+    ("m61-speaker-off", SPEAKER_OFF),
 ];
 
 pub const FAMILY_REGULAR: &str = "fluent";
