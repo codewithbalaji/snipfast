@@ -57,7 +57,6 @@ impl<'a> App<'a> {
 
     /// `snip` with no `--capture`: the main window.
     pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
-        out.exit = 0;
         App { stage: Stage::Home(HomeState { mode: args.mode, delay: args.delay }), cfg, out, clip, handoff: None, args }
     }
 
@@ -107,7 +106,7 @@ impl eframe::App for App<'_> {
         let args = self.args;
         let next = match &mut self.stage {
             Stage::Home(st) => {
-                if home::ui(st, ui, handing_off) && !handing_off {
+                if home::ui(st, ui, handing_off) {
                     start = Some(crate::child_args(true, st.mode, st.delay));
                 }
                 None
@@ -142,7 +141,7 @@ impl eframe::App for App<'_> {
         if let Some(args) = start {
             self.start_handoff(frame, args);
         }
-        if let Some((img, mode)) = next.filter(|_| !handing_off) {
+        if let Some((img, mode)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ctx.pixels_per_point()));
             self.out.exit = 0;
             let mut st = EditorState::new(img, self.cfg, self.clip, mode, args.delay);
