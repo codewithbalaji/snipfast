@@ -72,6 +72,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
     Ok(Shot {
         image,
         monitors,
+        logical: None,
         windows,
     })
 }
@@ -96,7 +97,7 @@ fn query_crtcs(conn: &impl Connection, root: Window) -> Option<Vec<CrtcInfo>> {
         .map(|c| c.reply())
         .collect::<Result<_, _>>()
         .ok()?;
-    // winit also drops a CRTC whose first output cannot be read; ask only for those that have one.
+    // winit also drops a CRTC whose first output cannot be read or has a non-UTF-8 name; ask only for those that have one.
     let out_cookies: Vec<_> = infos
         .iter()
         .map(|i| {
@@ -110,7 +111,10 @@ fn query_crtcs(conn: &impl Connection, root: Window) -> Option<Vec<CrtcInfo>> {
             .iter()
             .zip(out_cookies)
             .map(|(i, oc)| {
-                let ok = oc.is_some_and(|c| c.reply().is_ok());
+                let ok = oc.is_some_and(|c| {
+                    c.reply()
+                        .is_ok_and(|r| std::str::from_utf8(&r.name).is_ok())
+                });
                 (i.x, i.y, i.width, i.height, i.outputs.len(), ok)
             })
             .collect(),
@@ -281,9 +285,10 @@ fn resolve<C: Connection>(p: Pending<'_, C>, a: &Atoms, img: (u32, u32)) -> Opti
     if has(state, a.hidden) || has(wtype.clone(), a.desktop) || has(wtype, a.dock) {
         return None;
     }
-    let ext = |r| {
+    let ext = |r: Option<GetPropertyReply>| {
+        let more = r.as_ref().is_some_and(|r| r.bytes_after != 0); // more than the 4 values we asked for
         let (ok, fmt, v) = vals32(r, AtomEnum::CARDINAL);
-        prop_extents(ok, fmt, v)
+        prop_extents(ok && !more, fmt, v)
     };
     let [x, y, w, h] = frame_rect(
         origin.dst_x,
@@ -364,7 +369,7 @@ mod tests {
             (1920, 0, 1920, 1080, 1, true), // right monitor listed first
             (0, 0, 0, 1080, 1, true),       // zero width
             (0, 0, 1920, 1080, 0, true),    // no outputs
-            (0, 0, 800, 600, 1, false),     // output info unreadable
+            (0, 0, 800, 600, 1, false),     // output info unreadable or name not UTF-8
             (0, 0, 1920, 1080, 1, true),
         ];
         let r = crtc_rects(&c, (3840, 1080));

@@ -6,6 +6,8 @@ pub struct Shot {
     pub image: RgbaImage,
     /// Index i = winit monitor i (platform code builds this in winit's enumeration order).
     pub monitors: Vec<MonRect>,
+    /// Wayland only: each monitor's compositor-logical [w, h] in points (xdg-output), same order as `monitors`.
+    pub logical: Option<Vec<[i32; 2]>>,
     /// Pickable windows in image px, front-most first. None = this platform cannot list windows (Wayland).
     pub windows: Option<Vec<PxRect>>,
 }
@@ -68,12 +70,30 @@ pub fn full_rect(shot: &Shot) -> MonRect {
     }
 }
 
+/// Largest stitched desktop, in pixels.
+#[cfg(any(windows, test))]
+const MAX_PX: u64 = 1 << 27;
+
+/// Would monitors at (x, y, w, h) stitch into a canvas within `MAX_PX`? Decided before any capture.
+#[cfg(any(windows, test))]
+pub fn desktop_fits(boxes: &[(i32, i32, u32, u32)]) -> bool {
+    let ext = |lo: fn(&(i32, i32, u32, u32)) -> i64, hi: fn(&(i32, i32, u32, u32)) -> i64| {
+        Some(boxes.iter().map(hi).max()? - boxes.iter().map(lo).min()?)
+    };
+    let dims = ext(|b| b.0 as i64, |b| b.0 as i64 + b.2 as i64)
+        .zip(ext(|b| b.1 as i64, |b| b.1 as i64 + b.3 as i64));
+    dims.is_some_and(|(w, h)| {
+        (w as u64)
+            .checked_mul(h as u64)
+            .is_some_and(|a| a <= MAX_PX)
+    })
+}
+
 /// Place per-monitor captures at their desktop origins on one opaque-black canvas (gaps stay black).
 /// Returns the canvas, each part's MonRect (same order as `parts`) and the desktop origin that was shifted to 0,0.
 /// None if `parts` is empty, a part is empty, or the canvas would exceed 2^27 px. Parts are consumed while copying.
 #[cfg(any(windows, test))]
 pub fn stitch(parts: Vec<(i32, i32, RgbaImage)>) -> Option<(RgbaImage, Vec<MonRect>, (i64, i64))> {
-    const MAX_PX: u64 = 1 << 27;
     if parts.is_empty()
         || parts
             .iter()
@@ -219,6 +239,7 @@ mod tests {
         Shot {
             image,
             monitors: vec![MonRect { x: 0, y: 0, w, h }],
+            logical: None,
             windows: None,
         }
     }
@@ -506,6 +527,20 @@ mod tests {
         );
         assert!(stitch(vec![]).is_none());
         assert!(stitch(vec![(0, 0, RgbaImage::new(0, 5))]).is_none());
+    }
+
+    #[test]
+    fn desktop_fits_matches_the_stitch_cap() {
+        assert!(desktop_fits(&[(-1920, 0, 1920, 1080), (0, 0, 3840, 2160)]));
+        assert!(!desktop_fits(&[
+            (-32768, -32768, 1, 1),
+            (32767, 32767, 1, 1)
+        ]));
+        assert!(!desktop_fits(&[
+            (i32::MIN, 0, 1, 1),
+            (i32::MAX, i32::MAX, 1, 1)
+        ]));
+        assert!(!desktop_fits(&[]));
     }
 
     #[test]

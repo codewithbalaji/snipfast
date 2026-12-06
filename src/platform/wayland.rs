@@ -51,13 +51,14 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
         .to_rgba8();
     let (w, h) = image.dimensions();
     // The interactive picker returns one cropped image, which has no relation to the monitor layout.
-    let mut monitors = if interactive {
-        Vec::new()
-    } else {
-        output_rects()
-            .map(|l| logical_to_image_rects(&l, w, h))
-            .unwrap_or_default()
-    };
+    let mut logical = None;
+    let mut monitors = Vec::new();
+    if !interactive && let Some(l) = output_rects() {
+        monitors = logical_to_image_rects(&l, w, h);
+        if !monitors.is_empty() {
+            logical = Some(l.iter().map(|r| [r[2], r[3]]).collect());
+        }
+    }
     if monitors.is_empty() {
         if !interactive {
             eprintln!("snip: monitor layout unavailable; treating the desktop as one monitor");
@@ -67,6 +68,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
     Ok(Shot {
         image,
         monitors,
+        logical,
         windows: None,
     })
 }
@@ -113,6 +115,13 @@ fn output_rects() -> Option<Vec<[i32; 4]>> {
     let conn = Connection::from_socket(std::os::unix::net::UnixStream::connect(path).ok()?).ok()?;
     let (globals, mut queue) = registry_queue_init::<Probe>(&conn).ok()?;
     let qh = queue.handle();
+    // OutputState::new panics if an output global is older than wl_output v1; no layout then.
+    if globals.contents().with_list(|l| {
+        l.iter()
+            .any(|g| g.interface == "wl_output" && g.version < 1)
+    }) {
+        return None;
+    }
     let mut probe = Probe {
         registry: RegistryState::new(&globals),
         output: OutputState::new(&globals, &qh),

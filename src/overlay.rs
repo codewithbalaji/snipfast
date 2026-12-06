@@ -29,6 +29,8 @@ enum Drag {
 
 pub struct OverlayState {
     mons: Vec<MonRect>,
+    /// Wayland: each monitor's compositor-logical size (pt), same order as `mons`.
+    logical: Option<Vec<[i32; 2]>>,
     tex: Vec<Option<egui::TextureHandle>>,
     mode: Mode,
     /// The drag belongs to the viewport (monitor index) it started in.
@@ -38,10 +40,17 @@ pub struct OverlayState {
     /// Window is offered (false on Wayland when clipboard_history is off, see `window_allowed`).
     window_ok: bool,
     warned: bool,
+    /// First pass that saw no monitor size (winit reports it a frame late; a long gap gets a warning).
+    none_since: Option<std::time::Instant>,
 }
 
 impl OverlayState {
-    pub fn new(mons: Vec<MonRect>, mode: Mode, window_ok: bool) -> Self {
+    pub fn new(
+        mons: Vec<MonRect>,
+        logical: Option<Vec<[i32; 2]>>,
+        mode: Mode,
+        window_ok: bool,
+    ) -> Self {
         // Full never draws a drag, the toolbar button snips at once; start in Rect.
         let mode = match mode {
             Mode::Full => Mode::Rect,
@@ -51,12 +60,18 @@ impl OverlayState {
         OverlayState {
             tex: vec![None; mons.len()],
             mons,
+            logical,
             mode,
             drag: None,
             hover: None,
             window_ok,
             warned: false,
+            none_since: None,
         }
+    }
+
+    pub fn mons(&self) -> &[MonRect] {
+        &self.mons
     }
 
     /// Number of monitors = number of overlay windows.
@@ -86,12 +101,15 @@ pub fn viewport(i: usize) -> egui::ViewportBuilder {
 }
 
 /// Does the window's monitor (winit's size in points, times its scale) look like the captured `mon`?
-/// Wayland: only the aspect ratio is compared (the image is in compositor pixels), 1% tolerance.
+/// Wayland: winit's size is the current mode in hardware px before rotation, divided by the viewport scale;
+/// xdg-output's `logical` size is after rotation. So compare in points, either orientation, within
+/// max(2 pt, 2%) (rounding at fractional scale). Without a logical size, only the aspect ratio (1%).
 /// Elsewhere: both sides within 2 px. An unknown or non-finite size never matches.
 pub fn monitor_matches(
     size_pt: Option<egui::Vec2>,
     ppp: f32,
     mon: &MonRect,
+    logical: Option<[i32; 2]>,
     wayland: bool,
 ) -> bool {
     let Some(sz) = size_pt else { return false };
@@ -99,12 +117,35 @@ pub fn monitor_matches(
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && ppp > 0.0) {
         return false;
     }
-    if wayland {
-        let (a, b) = (w / h, mon.w as f32 / mon.h as f32);
-        ((a - b) / b).abs() <= 0.01
-    } else {
-        (w - mon.w as f32).abs() <= 2.0 && (h - mon.h as f32).abs() <= 2.0
+    if !wayland {
+        return (w - mon.w as f32).abs() <= 2.0 && (h - mon.h as f32).abs() <= 2.0;
     }
+    let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
+    match logical {
+        Some([lw, lh]) => {
+            let (lw, lh) = (lw as f32, lh as f32);
+            let ok = |a, b| near(a, lw, (lw * 0.02).max(2.0)) && near(b, lh, (lh * 0.02).max(2.0));
+            ok(sz.x, sz.y) || ok(sz.y, sz.x)
+        }
+        None => {
+            let b = mon.w as f32 / mon.h as f32;
+            let ok = |a: f32| near(a, b, b * 0.01);
+            ok(w / h) || ok(h / w)
+        }
+    }
+}
+
+/// Monitor `i` lies over an earlier monitor (mirrored outputs): it gets no window of its own.
+pub fn overlaps_earlier(mons: &[MonRect], i: usize) -> bool {
+    let m = mons[i];
+    mons[..i]
+        .iter()
+        .any(|o| m.x < o.x + o.w && o.x < m.x + m.w && m.y < o.y + o.h && o.y < m.y + m.h)
+}
+
+/// Frozen pixels are shown on monitor 0 always (a mismatch only warns) and elsewhere only on a match.
+fn frozen_shown(i: usize, matches: bool) -> bool {
+    i == 0 || matches
 }
 
 /// Screen point (egui points, `view` = the overlay's content rect) -> shot image px.
@@ -223,12 +264,21 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
     let painter = ctx.layer_painter(egui::LayerId::background());
 
     let size = ctx.input(|inp| inp.viewport().monitor_size);
-    let matches = monitor_matches(size, ppp, &mon, crate::platform::wayland());
-    if !matches && size.is_some() && !st.warned {
+    let logical = st.logical.as_ref().and_then(|l| l.get(i).copied());
+    let matches = monitor_matches(size, ppp, &mon, logical, crate::platform::wayland());
+    let unknown_long = size.is_none()
+        && st
+            .none_since
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            > std::time::Duration::from_secs(1);
+    if (unknown_long || (!matches && size.is_some())) && !st.warned {
         st.warned = true;
-        eprintln!("snip: a monitor did not match the captured layout; it is shown dimmed only");
+        eprintln!(
+            "snip: a monitor did not match the captured layout or reports no size; it is shown dimmed only"
+        );
     }
-    if !matches && i > 0 {
+    if !frozen_shown(i, matches) {
         painter.rect_filled(view, 0.0, Color32::from_gray(24));
         if size.is_none() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100)); // winit reports it a frame late
@@ -484,8 +534,9 @@ mod tests {
 
     #[test]
     fn monitor_matches_x11_within_2_px() {
-        let at =
-            |w: f32, h: f32, ppp: f32| monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, false);
+        let at = |w: f32, h: f32, ppp: f32| {
+            monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, None, false)
+        };
         assert!(at(1920.0, 1080.0, 1.0));
         assert!(at(1536.0, 864.0, 1.25));
         assert!(at(1922.0, 1078.0, 1.0), "off by 2 is fine");
@@ -495,50 +546,119 @@ mod tests {
     }
 
     #[test]
-    fn monitor_matches_wayland_compares_aspect() {
-        let at =
-            |w: f32, h: f32, ppp: f32| monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, true);
+    fn monitor_matches_wayland_compares_logical_size() {
+        // 1920x1080 px monitor at scale 1.25: logical 1536x864.
+        let at = |w: f32, h: f32, l: [i32; 2]| {
+            monitor_matches(Some(egui::vec2(w, h)), 1.25, &MON, Some(l), true)
+        };
+        assert!(at(1536.0, 864.0, [1536, 864]));
+        assert!(at(1536.0, 865.0, [1536, 864]), "rounding");
+        assert!(at(1536.0, 864.0, [1517, 853]), "within 2%");
+        assert!(!at(1536.0, 864.0, [1400, 787]), "8% off");
+        // Rotated: winit reports the mode before rotation (1920x1080 / 1.25), xdg-output after (864x1536).
+        let portrait = MonRect {
+            x: 0,
+            y: 0,
+            w: 1080,
+            h: 1920,
+        };
+        assert!(monitor_matches(
+            Some(egui::vec2(1536.0, 864.0)),
+            1.25,
+            &portrait,
+            Some([864, 1536]),
+            true
+        ));
+        // 16:9 laptop (1536x864 pt) against a 16:9 4K projector at scale 2 (1920x1080 pt): swapped.
+        assert!(!at(1536.0, 864.0, [1920, 1080]));
+        assert!(!at(1920.0, 1080.0, [1536, 864]));
+    }
+
+    #[test]
+    fn monitor_matches_wayland_aspect_only_without_logical_size() {
+        let at = |w: f32, h: f32, ppp: f32| {
+            monitor_matches(Some(egui::vec2(w, h)), ppp, &MON, None, true)
+        };
         assert!(at(1536.0, 864.0, 1.25));
         assert!(at(1920.0, 1080.0, 2.0), "scale is not compared");
         assert!(at(1536.0, 865.0, 1.25), "within 1%");
+        assert!(at(1080.0, 1920.0, 1.0), "rotated");
         assert!(!at(1920.0, 1200.0, 1.0), "16:10 is not 16:9");
     }
 
     #[test]
     fn monitor_matches_unknown_or_bad_size_fails_closed() {
         for wayland in [false, true] {
-            assert!(!monitor_matches(None, 1.0, &MON, wayland));
-            let bad = [
-                egui::vec2(0.0, 0.0),
-                egui::vec2(f32::NAN, 1080.0),
-                egui::vec2(-1920.0, 1080.0),
-            ];
-            for sz in bad {
-                assert!(!monitor_matches(Some(sz), 1.0, &MON, wayland));
+            for l in [None, Some([1920, 1080])] {
+                assert!(!monitor_matches(None, 1.0, &MON, l, wayland));
+                let bad = [
+                    egui::vec2(0.0, 0.0),
+                    egui::vec2(f32::NAN, 1080.0),
+                    egui::vec2(-1920.0, 1080.0),
+                ];
+                for sz in bad {
+                    assert!(!monitor_matches(Some(sz), 1.0, &MON, l, wayland));
+                }
+                assert!(!monitor_matches(
+                    Some(egui::vec2(1920.0, 1080.0)),
+                    0.0,
+                    &MON,
+                    l,
+                    wayland
+                ));
             }
-            assert!(!monitor_matches(
-                Some(egui::vec2(1920.0, 1080.0)),
-                0.0,
-                &MON,
-                wayland
-            ));
         }
     }
 
     #[test]
+    fn overlaps_earlier_finds_mirrors_not_neighbours() {
+        let m = |x, y, w, h| MonRect { x, y, w, h };
+        let side = [m(0, 0, 1920, 1080), m(1920, 0, 1920, 1080)];
+        assert!(!overlaps_earlier(&side, 0));
+        assert!(
+            !overlaps_earlier(&side, 1),
+            "touching edges are not overlap"
+        );
+        let mirror = [
+            m(0, 0, 1920, 1080),
+            m(0, 0, 1920, 1080),
+            m(1920, 0, 100, 100),
+        ];
+        assert!(!overlaps_earlier(&mirror, 0));
+        assert!(overlaps_earlier(&mirror, 1));
+        assert!(!overlaps_earlier(&mirror, 2));
+        let partial = [m(0, 0, 1920, 1080), m(1900, 1000, 1920, 1080)];
+        assert!(overlaps_earlier(&partial, 1), "a corner overlap counts");
+        let first_dup_of_later = [m(0, 0, 10, 10), m(5, 5, 10, 10), m(5, 5, 2, 2)];
+        assert!(
+            overlaps_earlier(&first_dup_of_later, 2),
+            "inside an earlier one"
+        );
+    }
+
+    #[test]
+    fn frozen_pixels_only_on_monitor_0_or_a_match() {
+        assert!(frozen_shown(0, false), "monitor 0 only warns");
+        assert!(frozen_shown(0, true));
+        assert!(frozen_shown(1, true));
+        assert!(!frozen_shown(1, false), "i > 0 without a match stays dark");
+        assert!(!frozen_shown(2, false));
+    }
+
+    #[test]
     fn new_starts_full_as_rect() {
-        let st = OverlayState::new(vec![MON, MON], Mode::Full, true);
+        let st = OverlayState::new(vec![MON, MON], None, Mode::Full, true);
         assert_eq!((st.mode(), st.count()), (Mode::Rect, 2));
         assert_eq!(
-            OverlayState::new(vec![MON], Mode::Free, true).mode(),
+            OverlayState::new(vec![MON], None, Mode::Free, true).mode(),
             Mode::Free
         );
         assert_eq!(
-            OverlayState::new(vec![MON], Mode::Window, true).mode(),
+            OverlayState::new(vec![MON], None, Mode::Window, true).mode(),
             Mode::Window
         );
         assert_eq!(
-            OverlayState::new(vec![MON], Mode::Window, false).mode(),
+            OverlayState::new(vec![MON], None, Mode::Window, false).mode(),
             Mode::Rect
         );
     }

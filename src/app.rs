@@ -28,6 +28,8 @@ struct Handoff {
     args: Vec<String>,
     token: Option<String>,
     since: Instant,
+    /// This handoff finishes the snip as far as exit codes go (the Wayland window picker): exit 0 once spawned.
+    done: bool,
 }
 
 /// Token arrived, or 500 ms passed without one, or the platform has no token at all.
@@ -47,7 +49,7 @@ pub struct App<'a> {
 enum Stage {
     Home(HomeState),
     // The Shot lives only here, so it is freed when the editor takes over.
-    Overlay { st: OverlayState, shot: Shot },
+    Overlay { st: Box<OverlayState>, shot: Shot },
     Editor(Box<EditorState>),
 }
 
@@ -61,7 +63,12 @@ impl<'a> App<'a> {
     ) -> Self {
         App {
             stage: Stage::Overlay {
-                st: OverlayState::new(shot.monitors.clone(), args.mode, crate::window_allowed(cfg)),
+                st: Box::new(OverlayState::new(
+                    shot.monitors.clone(),
+                    shot.logical.clone(),
+                    args.mode,
+                    crate::window_allowed(cfg),
+                )),
                 shot,
             },
             cfg,
@@ -87,12 +94,13 @@ impl<'a> App<'a> {
         }
     }
 
-    fn start_handoff(&mut self, frame: &eframe::Frame, args: Vec<String>) {
+    fn start_handoff(&mut self, frame: &eframe::Frame, args: Vec<String>, done: bool) {
         frame.request_activation_token();
         self.handoff = Some(Handoff {
             args,
             token: None,
             since: Instant::now(),
+            done,
         });
     }
 
@@ -191,6 +199,9 @@ impl eframe::App for App<'_> {
                     cfg!(target_os = "linux"),
                 )
             {
+                if h.done {
+                    self.out.exit = 0; // a failed spawn still exits 0
+                }
                 self.out.spawn = Some(Spawn {
                     args: std::mem::take(&mut h.args),
                     token: h.token.take(),
@@ -220,12 +231,15 @@ impl eframe::App for App<'_> {
                 // Root window = monitor 0; the others are immediate viewports shown every pass (else egui closes them).
                 let mut res = overlay::ui(st, ui, shot, 0);
                 for i in 1..st.count() {
+                    if overlay::overlaps_earlier(st.mons(), i) {
+                        continue; // mirrored monitor: a second window over the same area would hide the toolbar
+                    }
                     let id = egui::ViewportId::from_hash_of(("snip-mon", i));
                     let r = ctx.show_viewport_immediate(id, overlay::viewport(i), |ui, _| {
                         if handing_off {
                             ui.disable();
                         }
-                        if ui.input(|inp| inp.viewport().close_requested()) {
+                        if !handing_off && ui.input(|inp| inp.viewport().close_requested()) {
                             // Alt+F4 on another monitor ends the snip like Close does.
                             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, VC::Close);
                         }
@@ -264,10 +278,7 @@ impl eframe::App for App<'_> {
             }
         };
         if let Some((args, done)) = start {
-            if done {
-                self.out.exit = 0; // the picker child finishes the snip; a failed spawn still exits 0
-            }
-            self.start_handoff(frame, args);
+            self.start_handoff(frame, args, done);
         }
         if let Some((img, mode, ppp)) = next {
             eprintln!("{}", selection_line(img.width(), img.height(), ppp));

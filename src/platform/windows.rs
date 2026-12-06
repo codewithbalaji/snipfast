@@ -3,7 +3,7 @@
 //! Never reads window titles, app names or pids, and never captures a single window.
 
 use super::CaptureError;
-use crate::shot::{PxRect, Shot, clamp_rect, stitch};
+use crate::shot::{self, PxRect, Shot, clamp_rect, stitch};
 use xcap::{Monitor, Window};
 
 pub fn capture() -> Result<Shot, CaptureError> {
@@ -13,31 +13,40 @@ pub fn capture() -> Result<Shot, CaptureError> {
     if monitors.is_empty() {
         return Err(CaptureError::Failed("No monitor found to capture.".into()));
     }
-    let mut parts = Vec::with_capacity(monitors.len());
+    // Size the stitched desktop from the monitor geometry first, so only what is used gets captured.
+    let mut geo = Vec::with_capacity(monitors.len());
     for m in &monitors {
-        let (x, y) = (m.x().map_err(fail)?, m.y().map_err(fail)?);
-        parts.push((x, y, m.capture_image().map_err(fail)?));
+        geo.push((
+            m.x().map_err(fail)?,
+            m.y().map_err(fail)?,
+            m.width().map_err(fail)?,
+            m.height().map_err(fail)?,
+        ));
     }
-    let (image, mons, origin) = match stitch(parts) {
-        Some(s) => s,
-        None => {
-            eprintln!("snip: desktop too large to stitch; using monitor 0");
-            let m = &monitors[0];
-            let image = m.capture_image().map_err(fail)?;
-            let mon = crate::shot::MonRect {
-                x: 0,
-                y: 0,
-                w: image.width(),
-                h: image.height(),
-            };
-            let origin = (m.x().map_err(fail)? as i64, m.y().map_err(fail)? as i64);
-            (image, vec![mon], origin)
+    let grab = |n: usize| {
+        let mut parts = Vec::with_capacity(n);
+        for (m, g) in monitors.iter().zip(&geo).take(n) {
+            parts.push((g.0, g.1, m.capture_image().map_err(fail)?));
         }
+        Ok::<_, CaptureError>(stitch(parts))
     };
+    let all = monitors.len();
+    let mut stitched = if shot::desktop_fits(&geo) {
+        grab(all)?
+    } else {
+        None
+    };
+    if stitched.is_none() {
+        eprintln!("snip: desktop too large to stitch; using monitor 0");
+        stitched = grab(1)?;
+    }
+    let (image, mons, origin) = stitched
+        .ok_or_else(|| CaptureError::Failed("Screen capture returned an unusable image.".into()))?;
     let windows = Some(window_rects(origin, image.dimensions()));
     Ok(Shot {
         image,
         monitors: mons,
+        logical: None,
         windows,
     })
 }
