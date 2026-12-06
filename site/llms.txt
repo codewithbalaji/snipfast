@@ -1,0 +1,34 @@
+# SnipFast
+
+> SnipFast is a free, open source (MIT) snipping tool and screen recorder for Linux on Wayland and X11, written in Rust with egui. Snip an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR (system tesseract), or record the screen to MP4 (system GStreamer). It has no network code, no telemetry and no logs. Windows support is coming soon.
+
+Key facts:
+
+- Platforms: Linux (GNOME Wayland and X11 tested; KDE not checked yet). Windows: coming soon.
+- Install: `.deb` for Debian and Ubuntu, `.tar.gz` for other Linux, or build from source with `cargo build --release`.
+- Global hotkey Super+Shift+S and a tray icon (`snipfast --daemon`).
+- Recording has no sound yet in the UI.
+- Measured on one GNOME laptop: about 15 MiB release binary, about 110 MB RAM with the main window open, about 0.85 s cold start to the capture overlay.
+
+## Docs
+
+- [README](https://github.com/codewithbalaji/snipfast/blob/main/README.md): features, install, quick start, privacy, known limits
+- [User guide](https://github.com/codewithbalaji/snipfast/blob/main/docs/guide.md): snipping, editor, shortcuts
+- [Text recognition (OCR)](https://github.com/codewithbalaji/snipfast/blob/main/docs/ocr.md)
+- [Screen recording](https://github.com/codewithbalaji/snipfast/blob/main/docs/recording.md)
+- [Tray and hotkey daemon](https://github.com/codewithbalaji/snipfast/blob/main/docs/daemon.md)
+- [Configuration](https://github.com/codewithbalaji/snipfast/blob/main/docs/configuration.md)
+- [Privacy](https://github.com/codewithbalaji/snipfast/blob/main/docs/privacy.md)
+- [Known limitations](https://github.com/codewithbalaji/snipfast/blob/main/docs/limitations.md)
+- [Measurements](https://github.com/codewithbalaji/snipfast/blob/main/docs/measurements.md)
+
+## Downloads
+
+- [Latest release](https://github.com/codewithbalaji/snipfast/releases/latest): `.deb`, `.tar.gz`, `SHA256SUMS`
+- [Changelog](https://github.com/codewithbalaji/snipfast/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Source code](https://github.com/codewithbalaji/snipfast)
+- [Contributing](https://github.com/codewithbalaji/snipfast/blob/main/CONTRIBUTING.md)
+- [Security policy](https://github.com/codewithbalaji/snipfast/blob/main/SECURITY.md)
