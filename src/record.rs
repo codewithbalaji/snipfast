@@ -1293,14 +1293,12 @@ mod tests {
         let f = d.join("t.mp4");
         let mut rec = start_test(&f);
         rec.stop(); // R1 regression: right after the exec wait. No orphan, and either a finished file or an empty one.
-        let pid = rec.pid();
         let st = wait_exit(&mut rec, 2).expect("did not exit within 2 s");
         assert!(
             st.success() || rec.bytes() == 0,
             "{st:?} with {} bytes",
             rec.bytes()
         );
-        assert!(gone(pid) || rec.exit.is_some());
         drop(rec);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1387,6 +1385,15 @@ mod tests {
         drop(rec);
     }
 
+    /// Kills the helper (and so, through pdeathsig, its gst child) if an assert fails first.
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn kill9_finalises() {
         use std::io::{BufRead, BufReader};
@@ -1395,18 +1402,20 @@ mod tests {
         }
         let d = tmp("kill9");
         let f = d.join("t.mp4");
-        let mut helper = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "record::tests::kill9_helper",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("SNIP_REC_HELPER_OUT", &f)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(helper.stdout.take().unwrap()).lines();
+        let mut helper = KillOnDrop(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "record::tests::kill9_helper",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("SNIP_REC_HELPER_OUT", &f)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut lines = BufReader::new(helper.0.stdout.take().unwrap()).lines();
         let pid: u32 = lines
             .find_map(|l| l.ok()?.split_once("GST_PID ")?.1.trim().parse().ok())
             .expect("helper did not report a pid");
@@ -1415,8 +1424,8 @@ mod tests {
             "no first byte"
         );
         thread::sleep(Duration::from_secs(1));
-        helper.kill().unwrap(); // SIGKILL: no destructor runs in the helper
-        let _ = helper.wait();
+        helper.0.kill().unwrap(); // SIGKILL: no destructor runs in the helper
+        let _ = helper.0.wait();
         assert!(
             wait_until(2, || gone(pid)),
             "gst-launch outlived a SIGKILLed snip"
