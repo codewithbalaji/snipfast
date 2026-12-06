@@ -125,6 +125,20 @@ pub fn spawn_save_dialog() -> mpsc::Receiver<Option<PathBuf>> {
     rx
 }
 
+/// The save dialog for a recording (M6). Receives None if cancelled.
+#[cfg(target_os = "linux")]
+pub fn spawn_video_dialog() -> mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let p = rfd::FileDialog::new()
+            .add_filter("MP4 video", &["mp4"])
+            .set_file_name("Recording.mp4")
+            .save_file();
+        let _ = tx.send(p);
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

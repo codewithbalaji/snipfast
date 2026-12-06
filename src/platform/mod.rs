@@ -9,6 +9,9 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+pub use wayland::{Cast, screencast};
+
 pub enum CaptureError {
     #[cfg_attr(windows, allow(dead_code))] // only the Linux portal can report a cancel
     Cancelled,

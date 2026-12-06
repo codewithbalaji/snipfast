@@ -174,7 +174,7 @@ fn my_uid() -> io::Result<u32> {
 
 /// A folder only we can use: a real directory (the metadata must come from `symlink_metadata`), ours, no group or
 /// other write.
-fn private_dir(m: &std::fs::Metadata, uid: u32) -> bool {
+pub(crate) fn private_dir(m: &std::fs::Metadata, uid: u32) -> bool {
     m.file_type().is_dir() && m.uid() == uid && m.mode() & 0o022 == 0
 }
 

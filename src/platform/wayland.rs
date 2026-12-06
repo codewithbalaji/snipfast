@@ -2,16 +2,20 @@
 
 use super::CaptureError;
 use crate::shot::{MonRect, Shot};
-use ashpd::desktop::{ResponseError, screenshot::Screenshot};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::{PersistMode, ResponseError, Session, screenshot::Screenshot};
 use ashpd::{Error, PortalError, zbus};
 use sctk::output::{OutputHandler, OutputState};
 use sctk::reexports::client::protocol::wl_output::WlOutput;
 use sctk::reexports::client::{Connection, QueueHandle, globals::registry_queue_init};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit as sctk;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
+
+use crate::daemon::APP_ID;
 
 const NO_PORTAL: &str = "xdg-desktop-portal with a Screenshot backend is required \
 (GNOME: xdg-desktop-portal-gnome, KDE: xdg-desktop-portal-kde).";
@@ -71,6 +75,110 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
         logical,
         windows: None,
     })
+}
+
+/// A running ScreenCast session (M6). Dropping it closes its own D-Bus connection, which ends the portal session and
+/// GNOME's indicator, so the owner drops it only after the recorder child has exited. No `Debug`: the token is a secret.
+pub struct Cast {
+    _conn: zbus::Connection,
+    _proxy: Screencast,
+    _session: Session<Screencast>,
+    /// The PipeWire remote for the child's stdin. `take()` it for the spawn.
+    pub fd: Option<OwnedFd>,
+    pub node: u32,
+    /// The stream's size in compositor-logical px (not the physical frame size).
+    pub size: (i32, i32),
+    /// Restore token for the next recording; None when the host app could not be registered (no stable app id).
+    pub token: Option<String>,
+}
+
+/// ScreenCast on its own session-bus connection: one monitor, cursor embedded, grant remembered (ExplicitlyRevoked).
+/// The restore token is used and stored only when `register_host_app` worked (without an app id GNOME asks every
+/// time, spike). The PipeWire fd is returned as a CLOEXEC copy; the portal's original is closed at once.
+pub fn screencast(token: Option<&str>) -> Result<Cast, CaptureError> {
+    pollster::block_on(async {
+        let conn = zbus::Connection::session()
+            .await
+            .map_err(|e| map_cast(e.into()))?;
+        let registered = match APP_ID.parse() {
+            Ok(id) => ashpd::register_host_app_with_connection(conn.clone(), id)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        let token = token.filter(|_| registered);
+        let proxy = Screencast::with_connection(conn.clone())
+            .await
+            .map_err(map_cast)?;
+        let session = proxy
+            .create_session(Default::default())
+            .await
+            .map_err(map_cast)?;
+        proxy
+            .select_sources(
+                &session,
+                SelectSourcesOptions::default()
+                    .set_sources(SourceType::MONITOR)
+                    .set_multiple(false)
+                    .set_cursor_mode(CursorMode::EMBEDDED)
+                    .set_persist_mode(if registered {
+                        PersistMode::ExplicitlyRevoked
+                    } else {
+                        PersistMode::DoNot
+                    })
+                    .set_restore_token(token),
+            )
+            .await
+            .and_then(|r| r.response())
+            .map_err(map_cast)?;
+        let streams = proxy
+            .start(&session, None, Default::default())
+            .await
+            .and_then(|r| r.response())
+            .map_err(map_cast)?;
+        let [stream] = streams.streams() else {
+            return Err(CaptureError::Failed(
+                "Share exactly one screen, then try again".into(),
+            ));
+        };
+        let size = stream.size().ok_or_else(|| {
+            CaptureError::Failed("The desktop portal did not report the screen size".into())
+        })?;
+        let (node, token) = (
+            stream.pipe_wire_node_id(),
+            streams
+                .restore_token()
+                .filter(|_| registered)
+                .map(str::to_string),
+        );
+        let remote = proxy
+            .open_pipe_wire_remote(&session, Default::default())
+            .await
+            .map_err(map_cast)?;
+        let fd = remote
+            .try_clone()
+            .map_err(|e| CaptureError::Failed(format!("Screen recording failed: {e}")))?;
+        drop(remote);
+        Ok(Cast {
+            _conn: conn,
+            _proxy: proxy,
+            _session: session,
+            fd: Some(fd),
+            node,
+            size,
+            token,
+        })
+    })
+}
+
+/// `map_error` with the screenshot wording turned into recording wording; a dismissed picker stays `Cancelled`.
+fn map_cast(e: Error) -> CaptureError {
+    match map_error(e) {
+        CaptureError::Failed(m) => {
+            CaptureError::Failed(m.replacen("Screenshot", "Screen recording", 1))
+        }
+        c => c,
+    }
 }
 
 /// Just enough state to collect the outputs; everything is dropped when `output_rects` returns.

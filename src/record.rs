@@ -1,0 +1,1399 @@
+//! Screen and region recording (M6, Linux). The system `gst-launch-1.0` runs as a hardened child (same pattern as the
+//! M5 tesseract call): snip does the ScreenCast portal itself, hands the child the PipeWire remote on stdin and the
+//! MP4 file on stdout, and never links GStreamer. A recorder thread spawns the child under `setpriv --pdeathsig INT`
+//! and parks, so any end of snip (even SIGKILL) makes the kernel SIGINT the child, which then finishes the file.
+//! The output path, restore token and node id are never logged (S15) and the path never reaches GStreamer (S13).
+use crate::child;
+use crate::daemon::{private_dir, valid_token};
+use crate::shot::{MonRect, PxRect};
+use eframe::egui::{self, ViewportCommand as VC};
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const INSTALL: &str = "Recording needs: sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly";
+pub const CANCELLED: &str = "Recording cancelled";
+const MISMATCH: &str = "Share the screen that has the selected area, then try again";
+/// `gst-inspect-1.0` without arguments prints about 67 KB.
+const LISTING_MAX: usize = 256 << 10;
+const LISTING_TIMEOUT: Duration = Duration::from_secs(5);
+/// Stop stays disabled until the file has its first byte or this long has passed: a SIGINT before the pipeline
+/// runs makes gst-launch exit 2 with an empty file (spike).
+const STOP_AFTER: Duration = Duration::from_secs(1);
+/// Still 0 bytes this long after the start: no video is coming (a missing PipeWire remote hangs silently).
+const NO_VIDEO_AFTER: Duration = Duration::from_secs(5);
+const FINISH_WAIT: Duration = Duration::from_secs(5);
+const TOKEN_MAX: u64 = 4096;
+/// About 4 h at 60 Hz (pipewiresrc counts source buffers) and 4 h at 30 fps (ximagesrc).
+const PW_BUFFERS: u32 = 864_000;
+const X11_BUFFERS: u32 = 432_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Enc {
+    X264,
+    OpenH264,
+}
+
+/// Where the frames come from. `Wayland.node` is filled in after the portal answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Wayland {
+        node: u32,
+    },
+    X11,
+    #[cfg(test)]
+    Test,
+}
+
+impl Source {
+    /// The one the running session needs.
+    pub fn for_session() -> Self {
+        if crate::platform::wayland() {
+            Source::Wayland { node: 0 }
+        } else {
+            Source::X11
+        }
+    }
+
+    fn element(self) -> &'static str {
+        match self {
+            Source::Wayland { .. } => "pipewiresrc",
+            Source::X11 => "ximagesrc",
+            #[cfg(test)]
+            Source::Test => "videotestsrc",
+        }
+    }
+}
+
+// ---- pure helpers ----------------------------------------------------------------------------------------------
+
+/// `gst-inspect-1.0` lists `<plugin>:  <element>: <description>`: only an exact element name counts, so the plugin
+/// name `x264` is not the element `x264enc`.
+fn has_element(listing: &str, name: &str) -> bool {
+    listing.lines().any(|l| {
+        l.split_once(':')
+            .and_then(|(_, rest)| rest.trim_start().split(':').next())
+            .is_some_and(|e| e == name)
+    })
+}
+
+fn pick_encoder(has: impl Fn(&str) -> bool) -> Option<Enc> {
+    if has("x264enc") {
+        Some(Enc::X264)
+    } else if has("openh264enc") {
+        Some(Enc::OpenH264)
+    } else {
+        None
+    }
+}
+
+/// x264 and I420 need even sizes: floor to even, None below 2.
+fn even(v: u32) -> Option<u32> {
+    (v >= 2).then_some(v & !1)
+}
+
+/// `[left, top, right, bottom]` crop of `rect` out of a frame the size of `mon` (checked math, None if `rect` is not
+/// inside `mon` or is under 2 px). The size is floored to even.
+fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
+    let (l, t) = (rect.x.checked_sub(mon.x)?, rect.y.checked_sub(mon.y)?);
+    let (w, h) = (even(rect.w)?, even(rect.h)?);
+    let r = mon.w.checked_sub(l.checked_add(w)?)?;
+    let b = mon.h.checked_sub(t.checked_add(h)?)?;
+    Some([l, t, r, b])
+}
+
+fn encoder_tokens(enc: Enc) -> &'static str {
+    match enc {
+        // Measured cheapest (build-m6.md): ultrafast on one thread, about half the CPU of veryfast on two.
+        Enc::X264 => {
+            "x264enc speed-preset=ultrafast tune=zerolatency threads=1 key-int-max=60 pass=qual quantizer=21"
+        }
+        Enc::OpenH264 => "openh264enc usage-type=screen rate-control=quality complexity=low",
+    }
+}
+
+/// The gst-launch arguments after `-q -e`. Every token is a fixed word or a number we computed: no user string
+/// (S13), none starts with `-`. None = degenerate area.
+fn pipeline(src: Source, rect: PxRect, mon: MonRect, enc: Enc) -> Option<Vec<String>> {
+    let head = match src {
+        // fd=0 is the portal's PipeWire remote. The bare `video/x-raw` keeps DMA-BUF away from the CPU elements.
+        // The frame is physical px like `mon` (the compositor-logical size from the portal is not used), so the
+        // videoscale is a no-op unless the sizes differ.
+        Source::Wayland { node } => {
+            let [l, t, r, b] = crop_for_stream(rect, mon)?;
+            format!(
+                "pipewiresrc fd=0 path={node} keepalive-time=1000 on-disconnect=eos num-buffers={PW_BUFFERS} ! video/x-raw \
+                 ! videorate drop-only=true max-rate=30 \
+                 ! videoscale ! video/x-raw,width={},height={},pixel-aspect-ratio=1/1 \
+                 ! videocrop left={l} top={t} right={r} bottom={b} \
+                 ! videoconvert ! video/x-raw,format=I420",
+                mon.w, mon.h
+            )
+        }
+        Source::X11 => {
+            let (w, h) = (even(rect.w)?, even(rect.h)?);
+            let (ex, ey) = (
+                rect.x.checked_add(w)?.checked_sub(1)?,
+                rect.y.checked_add(h)?.checked_sub(1)?,
+            );
+            format!(
+                "ximagesrc startx={} starty={} endx={ex} endy={ey} use-damage=false show-pointer=true num-buffers={X11_BUFFERS} \
+                 ! video/x-raw,framerate=30/1 ! videoconvert ! video/x-raw,format=I420",
+                rect.x, rect.y
+            )
+        }
+        #[cfg(test)]
+        Source::Test => {
+            "videotestsrc is-live=true ! video/x-raw,width=320,height=240,framerate=30/1 \
+                         ! videoconvert ! video/x-raw,format=I420"
+                .to_string()
+        }
+    };
+    // mp4mux: a plain MP4 after a clean stop (moov last) needs a seekable output; the file on fd 1 is one. After a
+    // SIGKILL it is still readable to the last fragment.
+    let all = format!(
+        "{head} ! {} ! h264parse ! mp4mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! fdsink fd=1",
+        encoder_tokens(enc)
+    );
+    Some(all.split_whitespace().map(String::from).collect())
+}
+
+/// The portal reports the stream size in compositor-logical px, optional and rounded, so only the aspect ratio can
+/// be compared with the monitor in screenshot px (1 % tolerance; a transposed size counts for rotated outputs).
+/// Shortcut: two monitors of the same aspect are not told apart; use `position()` with xdg-output if recording
+/// across monitors ever matters.
+fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
+    let (sw, sh) = (i64::from(stream.0), i64::from(stream.1));
+    let (mw, mh) = (i64::from(mon.w), i64::from(mon.h));
+    if sw <= 0 || sh <= 0 || mw <= 0 || mh <= 0 {
+        return false;
+    }
+    let close = |a: i64, b: i64| (a - b).abs() * 100 <= a.max(b);
+    close(sw * mh, mw * sh) || close(sw * mw, mh * sh)
+}
+
+/// ".mp4" is appended unless the extension is already mp4 (any case). An appended name that exists is refused: the
+/// save dialog confirmed an overwrite of the name the user typed, not of this one (S8).
+fn video_path(p: PathBuf) -> Result<PathBuf, String> {
+    let is_mp4 = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+    if is_mp4 {
+        return Ok(p);
+    }
+    let mut s = p.into_os_string();
+    s.push(".mp4");
+    let p = PathBuf::from(s);
+    if fs::symlink_metadata(&p).is_ok() {
+        return Err("A file with that name plus .mp4 already exists; choose another name".into());
+    }
+    Ok(p)
+}
+
+fn fmt_elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// X11 child environment: DISPLAY, and the auth file (XAUTHORITY if absolute, else HOME for `~/.Xauthority`).
+fn x11_env(
+    display: Option<OsString>,
+    xauth: Option<OsString>,
+    home: Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    let abs = |v: Option<OsString>| v.filter(|v| Path::new(v).is_absolute());
+    let mut env: Vec<_> = display.map(|d| ("DISPLAY", d)).into_iter().collect();
+    match (abs(xauth), abs(home)) {
+        (Some(x), _) => env.push(("XAUTHORITY", x)),
+        (None, Some(h)) => env.push(("HOME", h)),
+        _ => {}
+    }
+    env
+}
+
+/// What the window says when the child has exited. `stopped`: we asked it to stop.
+fn outcome(
+    status: ExitStatus,
+    bytes: u64,
+    up: Duration,
+    stopped: bool,
+    name: &str,
+) -> Result<String, String> {
+    if bytes == 0 && stopped && up < NO_VIDEO_AFTER {
+        return Err("Recording too short".into());
+    }
+    if !status.success() {
+        return Err(match status.code() {
+            Some(n) => format!("Recording failed (GStreamer exit {n}; see terminal)"),
+            None => "Recording failed (GStreamer ended by a signal; see terminal)".into(),
+        });
+    }
+    match (bytes, stopped) {
+        (0, _) => Err("No video arrived from the screen".into()),
+        (_, true) => Ok(format!("Saved {name}")),
+        (_, false) => Ok(format!(
+            "Recording stopped (time limit or GNOME stop). Saved {name}"
+        )),
+    }
+}
+
+// ---- restore token (S4) ----------------------------------------------------------------------------------------
+
+/// `<state>/snip/screencast.token`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
+fn token_path(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let base = crate::config::abs(state)
+        .or_else(|| crate::config::abs(home).map(|h| h.join(".local/state")))?;
+    Some(base.join("snip").join("screencast.token"))
+}
+
+fn env_token_path() -> Option<PathBuf> {
+    token_path(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"))
+}
+
+/// The saved restore token, only if the file is ours, private, small and plain ASCII. Anything else is deleted.
+fn read_token(p: &Path) -> Option<String> {
+    let uid = child::my_uid()?;
+    let m = fs::symlink_metadata(p).ok()?;
+    let text = (m.is_file() && m.uid() == uid && m.mode() & 0o077 == 0 && m.len() <= TOKEN_MAX)
+        .then(|| fs::read_to_string(p).ok())
+        .flatten()
+        .filter(|t| t.bytes().all(|b| b.is_ascii_graphic()))
+        .and_then(|t| valid_token(&t));
+    if text.is_none() {
+        let _ = fs::remove_file(p);
+    }
+    text
+}
+
+/// Folder 0700 (must then pass `private_dir`), temp file 0600 with `create_new`, sync, rename.
+fn write_token(p: &Path, t: &str) -> io::Result<()> {
+    use io::Write;
+    let dir = p
+        .parent()
+        .ok_or_else(|| io::Error::other("no token folder"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let uid = child::my_uid().ok_or_else(|| io::Error::other("no uid"))?;
+    if !private_dir(&fs::symlink_metadata(dir)?, uid) {
+        return Err(io::Error::other("the token folder is not private"));
+    }
+    let tmp = dir.join(format!("screencast.token.tmp-{}", std::process::id()));
+    let res = (|| {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(t.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, p)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+// ---- output file -----------------------------------------------------------------------------------------------
+
+/// Absent or a regular file (not a symlink, FIFO or device). 0644 minus umask for a new file; an existing file keeps
+/// its mode (the dialog already confirmed the overwrite).
+fn open_output(path: &Path) -> Result<File, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.is_file() => return Err("The output path is not a regular file".into()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("Cannot use the output path: {e}"));
+        }
+        _ => {}
+    }
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644)
+        .open(path)
+        .map_err(|e| format!("Cannot create the video file: {e}"))
+}
+
+/// Deletes `path` only if our handle says 0 bytes and the path still names that same file (dev, ino).
+fn empty_cleanup(out: &File, path: &Path) {
+    let (Ok(mine), Ok(now)) = (out.metadata(), fs::symlink_metadata(path)) else {
+        return;
+    };
+    if mine.len() == 0 && (mine.dev(), mine.ino()) == (now.dev(), now.ino()) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+// ---- recorder --------------------------------------------------------------------------------------------------
+
+/// A running recording. Dropping it stops the child (SIGINT through the recorder thread), waits for the file, then
+/// closes the portal session.
+pub struct Recorder {
+    child: Child,
+    /// Our CLOEXEC handle on the output: size without the path, and the `empty_cleanup` identity check.
+    out: File,
+    path: PathBuf,
+    since: Instant,
+    stop: Option<mpsc::Sender<()>>,
+    cast: Option<crate::platform::Cast>,
+    exit: Option<ExitStatus>,
+}
+
+impl Recorder {
+    /// Ask the child to finish: dropping the sender ends the recorder thread, and the kernel SIGINTs the child.
+    pub fn stop(&mut self) {
+        self.stop = None;
+    }
+
+    /// The exit status once the child has gone. The portal session is closed only now, never before.
+    pub fn poll(&mut self) -> Option<ExitStatus> {
+        if self.exit.is_none()
+            && let Ok(Some(s)) = self.child.try_wait()
+        {
+            self.exit = Some(s);
+            self.cast = None;
+        }
+        self.exit
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.out.metadata().map_or(0, |m| m.len())
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.since.elapsed()
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+
+    #[cfg(test)]
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop = None;
+        let start = Instant::now();
+        while self.exit.is_none() && start.elapsed() < FINISH_WAIT {
+            match self.child.try_wait() {
+                Ok(Some(s)) => self.exit = Some(s),
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        if self.exit.is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        self.cast = None;
+        empty_cleanup(&self.out, &self.path);
+    }
+}
+
+struct Job {
+    src: Source,
+    rect: PxRect,
+    mon: MonRect,
+    path: PathBuf,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Polls `/proc/<pid>/exe` until it is the trusted gst-launch. The recorder thread must not end (and a stop must
+/// not be honoured) before setpriv has run its `prctl` and exec'd: until then the child has no pdeathsig.
+fn wait_exec(child: &mut Child, want: &Path) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        if fs::read_link(format!("/proc/{}/exe", child.id())).is_ok_and(|p| p == want) {
+            return true;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// Everything before the child exists, then the spawn. Runs on the recorder thread.
+fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
+    // 1. Executables and elements, before any portal call (no remote fd exists yet).
+    let uid = child::my_uid().ok_or(INSTALL)?;
+    let dirs = child::search_dirs(std::env::var_os("PATH").as_deref());
+    let exe = |n: &str| child::find(dirs.clone(), n, uid).ok_or_else(|| INSTALL.to_string());
+    let (setpriv, gst, inspect) = (
+        exe("setpriv")?,
+        exe("gst-launch-1.0")?,
+        exe("gst-inspect-1.0")?,
+    );
+    let listing = child::capture(Command::new(&inspect), LISTING_MAX, LISTING_TIMEOUT)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .ok_or(INSTALL)?;
+    let has = |n: &str| has_element(&listing, n);
+    let common = ["videoconvert", "h264parse", "mp4mux", "fdsink"];
+    let wayland_only = ["videorate", "videoscale", "videocrop"];
+    let missing = |names: &[&str]| names.iter().any(|n| !has(n));
+    if !has(job.src.element())
+        || missing(&common)
+        || (matches!(job.src, Source::Wayland { .. }) && missing(&wayland_only))
+    {
+        return Err(INSTALL.into());
+    }
+    let enc = pick_encoder(has).ok_or(INSTALL)?;
+    // 2. Wayland: the portal (the GNOME picker on first use), then the stream must be the screen we cut from.
+    let (mut src, mut cast) = (job.src, None);
+    if matches!(job.src, Source::Wayland { .. }) {
+        let tp = env_token_path();
+        let token = tp.as_deref().and_then(read_token);
+        let c = crate::platform::screencast(token.as_deref()).map_err(|e| match e {
+            crate::platform::CaptureError::Cancelled => CANCELLED.to_string(),
+            crate::platform::CaptureError::Failed(m) => m,
+        })?;
+        if !aspect_matches(c.size, job.mon) {
+            if let Some(p) = &tp {
+                let _ = fs::remove_file(p);
+            }
+            return Err(MISMATCH.into());
+        }
+        if let (Some(p), Some(t)) = (&tp, &c.token) {
+            let _ = write_token(p, t);
+        }
+        src = Source::Wayland { node: c.node };
+        cast = Some(c);
+    }
+    // 3. Last chance to cancel; nothing has been opened yet.
+    if job.cancel.load(SeqCst) {
+        return Err(CANCELLED.into());
+    }
+    let toks = pipeline(src, job.rect, job.mon, enc).ok_or("The selected area is too small")?;
+    let out = open_output(&job.path)?;
+    let keep = out
+        .try_clone()
+        .map_err(|e| format!("Cannot use the video file: {e}"))?;
+    let stdin = match cast.as_mut().and_then(|c| c.fd.take()) {
+        Some(fd) => Stdio::from(fd),
+        None => Stdio::null(),
+    };
+    let mut cmd = Command::new(&setpriv);
+    cmd.args(["--pdeathsig", "INT", "--nnp", "--"])
+        .arg(&gst)
+        .args(["-q", "-e"])
+        .args(&toks)
+        .env_clear()
+        .current_dir("/")
+        .stdin(stdin)
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::inherit());
+    if src == Source::X11 {
+        cmd.envs(x11_env(
+            std::env::var_os("DISPLAY"),
+            std::env::var_os("XAUTHORITY"),
+            std::env::var_os("HOME"),
+        ));
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start the recorder: {e}"))?;
+    drop(cmd); // the Command still owns the fds it was given
+    if !wait_exec(&mut child, &gst) {
+        let _ = child.kill();
+        let _ = child.wait();
+        empty_cleanup(&keep, &job.path);
+        return Err("The recorder did not start".into());
+    }
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let rec = Recorder {
+        child,
+        out: keep,
+        path: job.path.clone(),
+        since: Instant::now(),
+        stop: Some(stop_tx),
+        cast,
+        exit: None,
+    };
+    Ok((rec, stop_rx))
+}
+
+/// The recorder thread: it is the pdeathsig parent of the child, so it spawns and then parks until the UI drops the
+/// stop sender (or snip dies). Returning ends the thread and the kernel sends SIGINT.
+fn run_job(job: Job, tx: mpsc::Sender<Result<Recorder, String>>) {
+    match launch(&job) {
+        Ok((rec, stop_rx)) => match tx.send(Ok(rec)) {
+            Ok(()) => {
+                let _ = stop_rx.recv();
+            }
+            // The UI is gone: a reaper thread owns the Recorder, so this thread never waits on itself.
+            Err(mpsc::SendError(Ok(rec))) => {
+                thread::spawn(move || drop(rec));
+            }
+            Err(_) => {}
+        },
+        Err(e) => {
+            let _ = tx.send(Err(e));
+        }
+    }
+}
+
+fn start_job(job: Job) -> mpsc::Receiver<Result<Recorder, String>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || run_job(job, tx));
+    rx
+}
+
+// ---- window ----------------------------------------------------------------------------------------------------
+
+type Ready = (PathBuf, PxRect, MonRect);
+
+pub enum RecState {
+    /// The save dialog is open.
+    Path {
+        rx: mpsc::Receiver<Option<PathBuf>>,
+        rect: PxRect,
+        mon: MonRect,
+    },
+    /// "Area WxH px  [Start] [Cancel]": the window can be moved out of the area first (mandatory step, L5).
+    Ready(Ready),
+    Starting {
+        rx: mpsc::Receiver<Result<Recorder, String>>,
+        cancel: Arc<AtomicBool>,
+        close_after: bool,
+        back: Ready,
+    },
+    Rec(Recorder),
+    Finishing {
+        rec: Recorder,
+        since: Instant,
+        close_after: bool,
+        stopped: bool,
+    },
+    Done(Result<String, String>),
+}
+
+impl RecState {
+    /// Opens the save dialog.
+    pub fn new(rect: PxRect, mon: MonRect) -> Self {
+        RecState::Path {
+            rx: crate::export::spawn_video_dialog(),
+            rect,
+            mon,
+        }
+    }
+
+    /// 0 saved, 3 failed, 1 anything else (cancelled before a recording ended).
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            RecState::Done(Ok(_)) => crate::EXIT_DONE,
+            RecState::Done(Err(_)) => crate::EXIT_CAPTURE,
+            _ => crate::EXIT_CANCELLED,
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn finish(rec: &mut Recorder, status: ExitStatus, stopped: bool) -> Result<String, String> {
+    outcome(
+        status,
+        rec.bytes(),
+        rec.elapsed(),
+        stopped,
+        &file_name(&rec.path),
+    )
+}
+
+/// Draws the window and moves the state along. True = close the window now. A close request (✕, Alt+F4) never ends
+/// a recording by itself: it stops it, waits for the finished file, then closes (S3).
+pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    let close_req = ui.input(|i| i.viewport().close_requested());
+    let recording = matches!(st, RecState::Rec(_) | RecState::Finishing { .. });
+    if recording && ui.input(|i| i.viewport().minimized) == Some(true) {
+        ctx.send_viewport_cmd(VC::Minimized(false)); // the timer is the visible indicator on X11
+    }
+    let mut close = false;
+    let hold = |ctx: &egui::Context| ctx.send_viewport_cmd(VC::CancelClose);
+    let cur = std::mem::replace(st, RecState::Done(Err(String::new())));
+    *st = match cur {
+        RecState::Path { rx, rect, mon } => match rx.try_recv() {
+            Ok(Some(p)) => match video_path(p) {
+                Ok(path) => RecState::Ready((path, rect, mon)),
+                Err(e) => RecState::Done(Err(e)),
+            },
+            Err(mpsc::TryRecvError::Empty) => {
+                if close_req {
+                    hold(&ctx);
+                }
+                centered(ui, |ui| {
+                    ui.label("Choose where to save the video");
+                    if close_req {
+                        ui.label("Finish or cancel the save dialog first");
+                    }
+                });
+                ctx.request_repaint_after(Duration::from_millis(100));
+                RecState::Path { rx, rect, mon }
+            }
+            _ => {
+                close = true; // dialog cancelled: exit 1
+                RecState::Path { rx, rect, mon }
+            }
+        },
+        RecState::Ready(r) => {
+            let (mut start, mut cancel) = (false, false);
+            centered(ui, |ui| {
+                ui.label(format!("Area {}x{} px", r.1.w, r.1.h));
+                ui.label("Move this window out of the area first");
+                ui.horizontal(|ui| {
+                    start = ui.button("Start").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+            if cancel {
+                close = true;
+                RecState::Ready(r)
+            } else if start {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let rx = start_job(Job {
+                    src: Source::for_session(),
+                    rect: r.1,
+                    mon: r.2,
+                    path: r.0.clone(),
+                    cancel: cancel.clone(),
+                });
+                RecState::Starting {
+                    rx,
+                    cancel,
+                    close_after: false,
+                    back: r,
+                }
+            } else {
+                close = close_req;
+                RecState::Ready(r)
+            }
+        }
+        RecState::Starting {
+            rx,
+            cancel,
+            mut close_after,
+            back,
+        } => {
+            if close_req {
+                hold(&ctx);
+                cancel.store(true, SeqCst);
+                close_after = true;
+            }
+            centered(ui, |ui| {
+                ui.label("Starting...");
+            });
+            ctx.request_repaint_after(Duration::from_millis(100));
+            match rx.try_recv() {
+                Ok(Ok(mut rec)) if close_after => {
+                    rec.stop(); // arrived after the close request: stopped at once (safe after the exec wait)
+                    RecState::Finishing {
+                        rec,
+                        since: Instant::now(),
+                        close_after,
+                        stopped: true,
+                    }
+                }
+                Ok(Ok(rec)) => RecState::Rec(rec),
+                Ok(Err(_)) if close_after => {
+                    close = true;
+                    RecState::Ready(back)
+                }
+                Ok(Err(e)) if e == CANCELLED => RecState::Ready(back),
+                Ok(Err(e)) => RecState::Done(Err(e)),
+                Err(mpsc::TryRecvError::Empty) => RecState::Starting {
+                    rx,
+                    cancel,
+                    close_after,
+                    back,
+                },
+                Err(_) => RecState::Done(Err("The recorder stopped unexpectedly".into())),
+            }
+        }
+        RecState::Rec(mut rec) => {
+            ctx.request_repaint_after(Duration::from_millis(250));
+            if let Some(status) = rec.poll() {
+                // Ended by itself: the time limit, or the GNOME top-bar stop.
+                RecState::Done(finish(&mut rec, status, false))
+            } else if close_req {
+                hold(&ctx);
+                rec.stop();
+                RecState::Finishing {
+                    rec,
+                    since: Instant::now(),
+                    close_after: true,
+                    stopped: true,
+                }
+            } else {
+                let can_stop = rec.bytes() > 0 || rec.elapsed() >= STOP_AFTER;
+                let mut stop = false;
+                centered(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(220, 50, 47), "●");
+                        ui.label(fmt_elapsed(rec.elapsed()));
+                        stop = ui
+                            .add_enabled(can_stop, egui::Button::new("Stop"))
+                            .clicked();
+                    });
+                });
+                if stop || (rec.bytes() == 0 && rec.elapsed() > NO_VIDEO_AFTER) {
+                    rec.stop();
+                    RecState::Finishing {
+                        rec,
+                        since: Instant::now(),
+                        close_after: false,
+                        stopped: true,
+                    }
+                } else {
+                    RecState::Rec(rec)
+                }
+            }
+        }
+        RecState::Finishing {
+            mut rec,
+            since,
+            mut close_after,
+            stopped,
+        } => {
+            if close_req {
+                hold(&ctx);
+                close_after = true;
+            }
+            centered(ui, |ui| {
+                ui.label("Saving...");
+            });
+            ctx.request_repaint_after(Duration::from_millis(100));
+            if let Some(status) = rec.poll() {
+                close = close_after;
+                RecState::Done(finish(&mut rec, status, stopped))
+            } else {
+                if since.elapsed() > FINISH_WAIT {
+                    rec.kill(); // the file is fragmented but still plays
+                }
+                RecState::Finishing {
+                    rec,
+                    since,
+                    close_after,
+                    stopped,
+                }
+            }
+        }
+        RecState::Done(r) => {
+            centered(ui, |ui| {
+                match &r {
+                    Ok(m) | Err(m) => ui.label(m.as_str()),
+                };
+                close = ui.button("Close").clicked();
+            });
+            close |= close_req;
+            RecState::Done(r)
+        }
+    };
+    close
+}
+
+fn centered(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
+    egui::CentralPanel::default().show(ui, |ui| ui.vertical_centered(f));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn r(x: u32, y: u32, w: u32, h: u32) -> PxRect {
+        PxRect { x, y, w, h }
+    }
+    fn m(x: u32, y: u32, w: u32, h: u32) -> MonRect {
+        MonRect { x, y, w, h }
+    }
+
+    #[test]
+    fn has_element_matches_exact_names() {
+        let l = "x264:  x264enc: x264enc\npipewire:  pipewiresrc: Source/Video\nTotal count: 2 plugins\n";
+        assert!(has_element(l, "x264enc") && has_element(l, "pipewiresrc"));
+        assert!(!has_element(l, "x264"), "the plugin name is not an element");
+        assert!(!has_element(l, "pipewire") && !has_element(l, "x264en"));
+        assert!(!has_element(l, "Source/Video") && !has_element("", "x264enc"));
+    }
+
+    #[test]
+    fn pick_encoder_prefers_x264() {
+        assert_eq!(pick_encoder(|_| true), Some(Enc::X264));
+        assert_eq!(pick_encoder(|n| n == "openh264enc"), Some(Enc::OpenH264));
+        assert_eq!(pick_encoder(|_| false), None);
+    }
+
+    #[test]
+    fn even_floors_and_rejects_tiny() {
+        assert_eq!(
+            [even(0), even(1), even(2), even(3), even(1281)],
+            [None, None, Some(2), Some(2), Some(1280)]
+        );
+    }
+
+    #[test]
+    fn crop_offsets_and_edges() {
+        let mon = m(0, 0, 1920, 1080);
+        assert_eq!(
+            crop_for_stream(r(100, 50, 800, 600), mon),
+            Some([100, 50, 1020, 430])
+        );
+        // Second monitor at x = 1920: offsets are relative to it.
+        assert_eq!(
+            crop_for_stream(r(2020, 50, 800, 600), m(1920, 0, 1920, 1080)),
+            Some([100, 50, 1020, 430])
+        );
+        // Odd size floors to even; right and bottom edge give 0.
+        assert_eq!(
+            crop_for_stream(r(0, 0, 1920, 1080), mon),
+            Some([0, 0, 0, 0])
+        );
+        assert_eq!(
+            crop_for_stream(r(1, 1, 1919, 1079), mon),
+            Some([1, 1, 1, 1])
+        );
+        assert_eq!(
+            crop_for_stream(r(0, 0, 3, 3), m(0, 0, 3, 3)),
+            Some([0, 0, 1, 1])
+        );
+        assert_eq!(crop_for_stream(r(0, 0, 1, 1), m(0, 0, 3, 3)), None);
+        // Outside the monitor, or overflowing sizes: None, no panic.
+        assert_eq!(crop_for_stream(r(0, 0, 10, 10), m(5, 5, 100, 100)), None);
+        assert_eq!(crop_for_stream(r(0, 0, 2000, 10), mon), None);
+        assert_eq!(crop_for_stream(r(u32::MAX - 1, 0, u32::MAX, 4), mon), None);
+        assert_eq!(crop_for_stream(r(0, 0, 4, 4), m(u32::MAX, 0, 4, 4)), None);
+    }
+
+    #[test]
+    fn pipeline_tokens_are_fixed() {
+        let ok = |t: &str| {
+            t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_=/,.:!+-".contains(c))
+        };
+        let mon = m(0, 0, 1920, 1080);
+        for enc in [Enc::X264, Enc::OpenH264] {
+            for (src, rect) in [
+                (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
+                (Source::X11, r(10, 20, 321, 241)),
+                (Source::Test, r(0, 0, 4, 4)),
+            ] {
+                let t = pipeline(src, rect, mon, enc).unwrap();
+                assert!(t.iter().all(|x| ok(x)), "bad token in {t:?}");
+                assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
+                assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
+            }
+        }
+        let t = pipeline(
+            Source::Wayland { node: 42 },
+            r(10, 20, 801, 601),
+            mon,
+            Enc::X264,
+        )
+        .unwrap();
+        assert_eq!(t[..3], ["pipewiresrc", "fd=0", "path=42"]);
+        assert!(t.contains(&format!("num-buffers={PW_BUFFERS}")));
+        let i = t.iter().position(|x| x == "num-buffers=864000").unwrap();
+        assert_eq!(
+            t[i + 1..i + 3],
+            ["!", "video/x-raw"],
+            "bare caps right after the source"
+        );
+        assert!(t.contains(&"fragment-mode=first-moov-then-finalise".to_string()));
+        // Even crop out of the physical frame: 800x600 at (10, 20) of 1920x1080.
+        assert!(t.contains(&"videocrop".to_string()));
+        for w in [
+            "left=10",
+            "top=20",
+            "right=1110",
+            "bottom=460",
+            "width=1920",
+            "height=1080",
+        ] {
+            assert!(t.iter().any(|x| x.contains(w)), "{w} missing");
+        }
+        // X11, odd area: floored to even, end = start + size - 1.
+        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, Enc::X264).unwrap();
+        assert!(t.contains(&"endx=329".into()) && t.contains(&"endy=259".into()));
+        assert!(t.contains(&format!("num-buffers={X11_BUFFERS}")));
+        // Degenerate areas.
+        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon, Enc::X264), None);
+        assert_eq!(
+            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon, Enc::X264),
+            None
+        );
+        assert_eq!(
+            pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon, Enc::X264),
+            None
+        );
+    }
+
+    #[test]
+    fn aspect_rules() {
+        let hd = m(0, 0, 1920, 1080);
+        assert!(aspect_matches((1920, 1080), hd));
+        assert!(aspect_matches((1536, 864), hd), "16:9 at 1.25");
+        assert!(
+            aspect_matches((1097, 617), hd),
+            "rounded logical size at 1.75"
+        );
+        assert!(
+            aspect_matches((864, 1536), hd),
+            "transposed (rotated output)"
+        );
+        assert!(!aspect_matches((1920, 1200), hd), "16:10");
+        assert!(!aspect_matches((0, 0), hd) && !aspect_matches((1920, 1080), m(0, 0, 0, 0)));
+        assert!(!aspect_matches((-1, 1080), hd));
+    }
+
+    #[test]
+    fn video_path_rules() {
+        let dir = std::env::temp_dir().join(format!("snip-rec-vp-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n);
+        assert_eq!(video_path(p("a.mp4")).unwrap(), p("a.mp4"));
+        assert_eq!(video_path(p("a.MP4")).unwrap(), p("a.MP4"));
+        assert_eq!(video_path(p("a b!c")).unwrap(), p("a b!c.mp4"));
+        assert_eq!(video_path(p("a.mkv")).unwrap(), p("a.mkv.mp4"));
+        fs::write(p("x.mp4"), b"1").unwrap();
+        assert!(video_path(p("x")).is_err(), "appended name exists");
+        assert!(
+            video_path(p("x.mp4")).is_ok(),
+            "typed name: the dialog confirmed"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn elapsed_format() {
+        let f = |s| fmt_elapsed(Duration::from_secs(s));
+        assert_eq!(
+            [f(0), f(12), f(75), f(3600), f(3723)],
+            ["00:00", "00:12", "01:15", "1:00:00", "1:02:03"]
+        );
+    }
+
+    #[test]
+    fn x11_env_rules() {
+        let o = |s: &str| Some(OsString::from(s));
+        fn names(e: Vec<(&'static str, OsString)>) -> Vec<&'static str> {
+            e.into_iter().map(|x| x.0).collect()
+        }
+        assert_eq!(
+            names(x11_env(o(":0"), o("/x/auth"), o("/h"))),
+            ["DISPLAY", "XAUTHORITY"]
+        );
+        assert_eq!(names(x11_env(o(":0"), None, o("/h"))), ["DISPLAY", "HOME"]);
+        assert_eq!(names(x11_env(o(":0"), o("rel"), o("rel"))), ["DISPLAY"]);
+        assert!(x11_env(None, None, None).is_empty());
+    }
+
+    #[test]
+    fn outcome_messages() {
+        let ok = ExitStatus::from_raw(0);
+        let bad = ExitStatus::from_raw(2 << 8);
+        let s = Duration::from_secs;
+        let o = |st, bytes, up, stopped| outcome(st, bytes, s(up), stopped, "a.mp4");
+        assert_eq!(o(ok, 5, 9, true), Ok("Saved a.mp4".into()));
+        assert!(o(ok, 5, 9, false).unwrap().starts_with("Recording stopped"));
+        assert_eq!(o(bad, 0, 0, true), Err("Recording too short".into()));
+        assert_eq!(o(ok, 0, 0, true), Err("Recording too short".into()));
+        assert_eq!(
+            o(ok, 0, 9, false),
+            Err("No video arrived from the screen".into())
+        );
+        assert!(o(bad, 0, 9, true).unwrap_err().contains("exit 2"));
+        assert!(o(bad, 5, 9, true).unwrap_err().contains("exit 2"));
+        assert!(
+            o(ExitStatus::from_raw(9), 5, 9, true)
+                .unwrap_err()
+                .contains("signal")
+        );
+    }
+
+    // ---- token ----
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("snip-rec-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn token_path_order() {
+        let o = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            token_path(o("/st"), o("/h")),
+            Some("/st/snip/screencast.token".into())
+        );
+        assert_eq!(
+            token_path(o("rel"), o("/h")),
+            Some("/h/.local/state/snip/screencast.token".into())
+        );
+        assert_eq!(token_path(None, None), None);
+        assert_eq!(token_path(o("rel"), o("rel")), None);
+    }
+
+    #[test]
+    fn token_round_trip_and_rejections() {
+        let base = tmp("tok");
+        let p = base.join("snip").join("screencast.token");
+        write_token(&p, "abc-123_DEF").unwrap();
+        let mode = |q: &Path| fs::symlink_metadata(q).unwrap().mode() & 0o777;
+        assert_eq!((mode(&p), mode(p.parent().unwrap())), (0o600, 0o700));
+        assert_eq!(read_token(&p), Some("abc-123_DEF".into()));
+        // Overwrite works (rename over the old file).
+        write_token(&p, "second").unwrap();
+        assert_eq!(read_token(&p), Some("second".into()));
+        // Readable by others: rejected and deleted.
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_token(&p), None);
+        assert!(!p.exists());
+        // Symlink: rejected (the link is removed, never the target).
+        let target = base.join("target");
+        fs::write(&target, "tok").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&target, &p).unwrap();
+        assert_eq!(read_token(&p), None);
+        assert!(target.exists());
+        // Too big, NUL, space, empty.
+        for bad in [vec![b'a'; 4097], b"a\0b".to_vec(), b"a b".to_vec(), vec![]] {
+            fs::write(&p, &bad).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(read_token(&p), None);
+        }
+        // A folder others can write to is refused.
+        let dir = p.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(write_token(&p, "x").is_err());
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    // ---- output file ----
+
+    #[test]
+    fn open_output_rules() {
+        let d = tmp("out");
+        let f = d.join("a.mp4");
+        drop(open_output(&f).unwrap());
+        assert_eq!(
+            fs::metadata(&f).unwrap().mode() & 0o777 & !0o022,
+            0o644 & !0o022
+        );
+        // An existing file is truncated and keeps its mode.
+        fs::write(&f, b"old").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(open_output(&f).unwrap());
+        assert_eq!(fs::metadata(&f).unwrap().len(), 0);
+        assert_eq!(fs::metadata(&f).unwrap().mode() & 0o777, 0o600);
+        // A symlink or a folder is refused and nothing behind the link is touched.
+        let t = d.join("t");
+        fs::write(&t, b"keep").unwrap();
+        std::os::unix::fs::symlink(&t, d.join("l.mp4")).unwrap();
+        assert!(open_output(&d.join("l.mp4")).is_err());
+        assert_eq!(fs::read(&t).unwrap(), b"keep");
+        assert!(open_output(&d).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn empty_cleanup_rules() {
+        let d = tmp("clean");
+        let f = d.join("e.mp4");
+        // 0 bytes, same file: deleted.
+        let h = open_output(&f).unwrap();
+        empty_cleanup(&h, &f);
+        assert!(!f.exists());
+        // 0 bytes but the path now names another file: kept.
+        let h = open_output(&f).unwrap();
+        fs::remove_file(&f).unwrap();
+        fs::write(&f, b"someone else").unwrap();
+        empty_cleanup(&h, &f);
+        assert!(f.exists());
+        // Non-empty: kept.
+        let mut h = open_output(&d.join("n.mp4")).unwrap();
+        io::Write::write_all(&mut h, b"x").unwrap();
+        empty_cleanup(&h, &d.join("n.mp4"));
+        assert!(d.join("n.mp4").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    // ---- integration: the real setpriv + gst-launch, videotestsrc as the screen ----
+
+    fn have_tools() -> bool {
+        let uid = child::my_uid().unwrap();
+        let dirs = child::search_dirs(std::env::var_os("PATH").as_deref());
+        let ok = ["setpriv", "gst-launch-1.0", "gst-inspect-1.0"]
+            .iter()
+            .all(|n| child::find(dirs.clone(), n, uid).is_some())
+            && child::find(dirs.clone(), "gst-inspect-1.0", uid)
+                .and_then(|p| child::capture(Command::new(p), LISTING_MAX, LISTING_TIMEOUT))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .is_some_and(|l| {
+                    [
+                        "videotestsrc",
+                        "videoconvert",
+                        "h264parse",
+                        "mp4mux",
+                        "fdsink",
+                    ]
+                    .iter()
+                    .all(|n| has_element(&l, n))
+                        && pick_encoder(|n| has_element(&l, n)).is_some()
+                });
+        if !ok {
+            eprintln!("skipped: gst-launch, setpriv or an H.264 encoder is missing");
+        }
+        ok
+    }
+
+    fn start_test(path: &Path) -> Recorder {
+        let rx = start_job(Job {
+            src: Source::Test,
+            rect: r(0, 0, 320, 240),
+            mon: m(0, 0, 320, 240),
+            path: path.to_path_buf(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+    }
+
+    fn wait_exit(rec: &mut Recorder, secs: u64) -> Option<ExitStatus> {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if let Some(s) = rec.poll() {
+                return Some(s);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    fn boxes(p: &Path) -> Vec<String> {
+        let b = fs::read(p).unwrap();
+        let (mut i, mut out) = (0usize, vec![]);
+        while i + 8 <= b.len() {
+            let size = u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as usize;
+            out.push(String::from_utf8_lossy(&b[i + 4..i + 8]).into_owned());
+            if size < 8 {
+                break;
+            }
+            i += size;
+        }
+        out
+    }
+
+    fn gone(pid: u32) -> bool {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .map(|s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
+            .unwrap_or(true)
+    }
+
+    fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if f() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        f()
+    }
+
+    /// A finished recording is a plain MP4: moov after mdat, no fragments.
+    fn assert_plain_mp4(p: &Path) {
+        let b = boxes(p);
+        assert!(
+            b.contains(&"moov".into()) && b.contains(&"mdat".into()),
+            "boxes {b:?}"
+        );
+        assert!(!b.contains(&"moof".into()), "fragmented: {b:?}");
+    }
+
+    #[test]
+    fn test_source_stop_finalises() {
+        if !have_tools() {
+            return;
+        }
+        let d = tmp("stop");
+        let f = d.join("t.mp4");
+        let mut rec = start_test(&f);
+        assert!(wait_until(5, || rec.bytes() > 0), "no first byte");
+        thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        rec.stop();
+        let st = wait_exit(&mut rec, 2).expect("did not exit within 2 s");
+        assert!(st.success(), "{st:?}");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_plain_mp4(&f);
+        drop(rec);
+        assert!(f.exists(), "a finished file must survive the drop");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn stop_immediately_finalises() {
+        if !have_tools() {
+            return;
+        }
+        let d = tmp("now");
+        let f = d.join("t.mp4");
+        let mut rec = start_test(&f);
+        rec.stop(); // R1 regression: right after the exec wait. No orphan, and either a finished file or an empty one.
+        let pid = rec.pid();
+        let st = wait_exit(&mut rec, 2).expect("did not exit within 2 s");
+        assert!(
+            st.success() || rec.bytes() == 0,
+            "{st:?} with {} bytes",
+            rec.bytes()
+        );
+        assert!(gone(pid) || rec.exit.is_some());
+        drop(rec);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn drop_finalises() {
+        if !have_tools() {
+            return;
+        }
+        let d = tmp("drop");
+        let f = d.join("t.mp4");
+        let rec = start_test(&f);
+        assert!(wait_until(5, || rec.bytes() > 0), "no first byte");
+        thread::sleep(Duration::from_millis(500));
+        let pid = rec.pid();
+        drop(rec); // stops, waits for the exit, reaps
+        assert!(gone(pid));
+        assert_plain_mp4(&f);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn child_env_and_fds() {
+        if !have_tools() {
+            return;
+        }
+        let d = tmp("env");
+        let marker = d.join("marker");
+        let held = File::create(&marker).unwrap(); // an fd of ours that must not reach the child
+        let f = d.join("t.mp4");
+        let mut rec = start_test(&f);
+        let pid = rec.pid();
+        assert!(wait_until(5, || rec.bytes() > 0), "no first byte");
+        assert_eq!(
+            fs::read(format!("/proc/{pid}/environ")).unwrap(),
+            b"",
+            "environment not empty"
+        );
+        assert_eq!(
+            fs::read_link(format!("/proc/{pid}/cwd")).unwrap(),
+            Path::new("/")
+        );
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        assert!(
+            status
+                .lines()
+                .any(|l| l.replace('\t', "") == "NoNewPrivs:1"),
+            "no_new_privs not set"
+        );
+        let fd0 = fs::read_link(format!("/proc/{pid}/fd/0")).unwrap();
+        assert_eq!(
+            fd0,
+            Path::new("/dev/null"),
+            "stdin is null without a portal"
+        );
+        assert_eq!(
+            fs::read_link(format!("/proc/{pid}/fd/1")).unwrap(),
+            f.canonicalize().unwrap()
+        );
+        for e in fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten() {
+            if let Ok(t) = fs::read_link(e.path()) {
+                assert_ne!(
+                    t,
+                    marker.canonicalize().unwrap(),
+                    "our fd leaked into the child"
+                );
+            }
+        }
+        rec.stop();
+        wait_exit(&mut rec, 3);
+        drop((held, rec));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Helper for `kill9_finalises`: runs only when the parent test sets the variable.
+    #[test]
+    fn kill9_helper() {
+        let Some(out) = std::env::var_os("SNIP_REC_HELPER_OUT") else {
+            return;
+        };
+        let rec = start_test(Path::new(&out));
+        println!("GST_PID {}", rec.pid());
+        thread::sleep(Duration::from_secs(120));
+        drop(rec);
+    }
+
+    #[test]
+    fn kill9_finalises() {
+        use std::io::{BufRead, BufReader};
+        if !have_tools() {
+            return;
+        }
+        let d = tmp("kill9");
+        let f = d.join("t.mp4");
+        let mut helper = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "record::tests::kill9_helper",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("SNIP_REC_HELPER_OUT", &f)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(helper.stdout.take().unwrap()).lines();
+        let pid: u32 = lines
+            .find_map(|l| l.ok()?.split_once("GST_PID ")?.1.trim().parse().ok())
+            .expect("helper did not report a pid");
+        assert!(
+            wait_until(5, || fs::metadata(&f).is_ok_and(|m| m.len() > 0)),
+            "no first byte"
+        );
+        thread::sleep(Duration::from_secs(1));
+        helper.kill().unwrap(); // SIGKILL: no destructor runs in the helper
+        let _ = helper.wait();
+        assert!(
+            wait_until(2, || gone(pid)),
+            "gst-launch outlived a SIGKILLed snip"
+        );
+        assert_plain_mp4(&f);
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
