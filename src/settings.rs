@@ -19,6 +19,8 @@ enum Section {
     Appearance,
     Snipping,
     Privacy,
+    #[cfg(target_os = "linux")]
+    Video,
 }
 
 pub struct SettingsState {
@@ -148,7 +150,7 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
             if let Some(why) = st.banner {
                 banner(ui, p, why);
             }
-            let max_h = (ctx.content_rect().height() - 190.0).max(160.0);
+            let max_h = (ctx.content_rect().height() - 150.0).max(160.0);
             egui::ScrollArea::vertical()
                 .max_height(max_h)
                 .auto_shrink([false, true])
@@ -249,6 +251,20 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
             }
         });
     }
+    #[cfg(target_os = "linux")]
+    ui.add_enabled_ui(st.banner.is_none(), |ui| {
+        header(ui, p, "VIDEO");
+        let mut v = cur.record_cursor;
+        if ui::switch(ui, &mut v, "Show the mouse cursor").changed() {
+            out = apply(st, Section::Video, |c| c.record_cursor = v);
+        }
+        caption(
+            ui,
+            p,
+            "Microphone and system sound are chosen on the bar each time.",
+        );
+        inline_error(ui, st, Section::Video);
+    });
     out
 }
 

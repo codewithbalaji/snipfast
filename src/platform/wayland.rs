@@ -156,16 +156,36 @@ impl Drop for Cast {
     }
 }
 
-/// ScreenCast on its own session-bus connection: one monitor, cursor embedded, grant remembered (ExplicitlyRevoked).
+/// Shown instead of the picker when "Show the mouse cursor" is off but the desktop cannot leave the cursor out.
+const NO_HIDE_CURSOR: &str =
+    "This desktop cannot hide the mouse cursor. Turn on Show the mouse cursor in Settings.";
+
+/// The portal cursor mode for the setting; None = hidden was asked for and the desktop does not offer it.
+fn cursor_mode(show: bool, available: CursorMode) -> Option<CursorMode> {
+    if show {
+        Some(CursorMode::EMBEDDED)
+    } else if available.contains(CursorMode::HIDDEN) {
+        Some(CursorMode::HIDDEN)
+    } else {
+        None
+    }
+}
+
+/// ScreenCast on its own session-bus connection: one monitor, cursor embedded or hidden (`cursor`), grant remembered
+/// (ExplicitlyRevoked).
 /// The restore token is used and stored only when `register_host_app` worked (without an app id GNOME asks every
 /// time, spike). The PipeWire fd is returned as a CLOEXEC copy; the portal's original is closed at once.
 /// `need_closed`: the caller records audio, so failing to watch for `Closed` is an error (fail closed).
-pub fn screencast(token: Option<&str>, need_closed: bool) -> Result<Cast, CaptureError> {
+pub fn screencast(
+    token: Option<&str>,
+    need_closed: bool,
+    cursor: bool,
+) -> Result<Cast, CaptureError> {
     pollster::block_on(async {
         let conn = zbus::Connection::session()
             .await
             .map_err(|e| map_cast(e.into()))?;
-        let r = cast_on(&conn, token, need_closed).await;
+        let r = cast_on(&conn, token, need_closed, cursor).await;
         if r.is_err() {
             // No Cast will own the connection: close it so no portal session or watch thread is left behind.
             let _ = conn.clone().close().await;
@@ -178,6 +198,7 @@ async fn cast_on(
     conn: &zbus::Connection,
     token: Option<&str>,
     need_closed: bool,
+    cursor: bool,
 ) -> Result<Cast, CaptureError> {
     let registered = match APP_ID.parse() {
         Ok(id) => ashpd::register_host_app_with_connection(conn.clone(), id)
@@ -189,6 +210,14 @@ async fn cast_on(
     let proxy = Screencast::with_connection(conn.clone())
         .await
         .map_err(map_cast)?;
+    // Before the session and the picker: a desktop that cannot hide the cursor is refused up front. A failed read
+    // counts as "cannot hide".
+    let available = match cursor {
+        true => CursorMode::empty(),
+        false => proxy.available_cursor_modes().await.unwrap_or_default(),
+    };
+    let mode = cursor_mode(cursor, available)
+        .ok_or_else(|| CaptureError::Failed(NO_HIDE_CURSOR.into()))?;
     let session = proxy
         .create_session(Default::default())
         .await
@@ -208,7 +237,7 @@ async fn cast_on(
             SelectSourcesOptions::default()
                 .set_sources(SourceType::MONITOR)
                 .set_multiple(false)
-                .set_cursor_mode(CursorMode::EMBEDDED)
+                .set_cursor_mode(mode)
                 .set_persist_mode(if registered {
                     PersistMode::ExplicitlyRevoked
                 } else {
@@ -456,6 +485,20 @@ fn should_delete(meta: &std::fs::Metadata, started: SystemTime) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_mode_follows_the_setting() {
+        let both = CursorMode::HIDDEN | CursorMode::EMBEDDED;
+        assert_eq!(
+            cursor_mode(true, CursorMode::empty()),
+            Some(CursorMode::EMBEDDED)
+        );
+        assert_eq!(cursor_mode(true, both), Some(CursorMode::EMBEDDED));
+        assert_eq!(cursor_mode(false, both), Some(CursorMode::HIDDEN));
+        // hidden asked for, not offered (or the read failed): refuse, never record with the cursor
+        assert_eq!(cursor_mode(false, CursorMode::EMBEDDED), None);
+        assert_eq!(cursor_mode(false, CursorMode::empty()), None);
+    }
 
     /// Private session-bus connections only, never the portal. None (a skipped test) without a session bus.
     fn bus() -> Option<zbus::Connection> {

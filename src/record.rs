@@ -193,7 +193,13 @@ fn needed_elements(src: Source, a: Audio) -> Vec<&'static str> {
 
 /// The gst-launch arguments after `-q -e`. Every token is a fixed word or a number we computed: no user string
 /// (S13), none starts with `-`. None = degenerate area.
-fn pipeline(src: Source, rect: PxRect, mon: MonRect, audio: Audio) -> Option<Vec<String>> {
+fn pipeline(
+    src: Source,
+    rect: PxRect,
+    mon: MonRect,
+    audio: Audio,
+    cursor: bool,
+) -> Option<Vec<String>> {
     let head = match src {
         // fd=0 is the portal's PipeWire remote. The caps right after the source keep DMA-BUF away from the CPU
         // elements. The frame is physical px like `mon` (the compositor-logical size from the portal is not used),
@@ -214,8 +220,14 @@ fn pipeline(src: Source, rect: PxRect, mon: MonRect, audio: Audio) -> Option<Vec
                 rect.x.checked_add(w)?.checked_sub(1)?,
                 rect.y.checked_add(h)?.checked_sub(1)?,
             );
+            // A literal chosen here: the setting never reaches the command line as text.
+            let pointer = if cursor {
+                "show-pointer=true"
+            } else {
+                "show-pointer=false"
+            };
             format!(
-                "ximagesrc startx={} starty={} endx={ex} endy={ey} use-damage=false show-pointer=true num-buffers={X11_BUFFERS} \
+                "ximagesrc startx={} starty={} endx={ex} endy={ey} use-damage=false {pointer} num-buffers={X11_BUFFERS} \
                  ! video/x-raw,framerate=30/1 ! videoconvert ! video/x-raw,format=I420",
                 rect.x, rect.y
             )
@@ -667,6 +679,8 @@ struct Job {
     /// ".mp4" was appended to the typed name: the file must not exist yet.
     appended: bool,
     audio: Audio,
+    /// Draw the mouse cursor into the video (Settings > Show the mouse cursor).
+    cursor: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -730,7 +744,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
             }
         };
         let (c, store) = loop {
-            let c = crate::platform::screencast(token.as_deref(), job.audio.any())
+            let c = crate::platform::screencast(token.as_deref(), job.audio.any(), job.cursor)
                 .map_err(capture_msg)?;
             match next_step(
                 position_matches(c.pos, c.size, job.mon, &all),
@@ -760,8 +774,8 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     if job.cancel.load(SeqCst) || cast.as_ref().is_some_and(|c| c.closed.load(SeqCst)) {
         return Err(CANCELLED.into());
     }
-    let toks =
-        pipeline(src, job.rect, job.mon, job.audio).ok_or("The selected area is too small")?;
+    let toks = pipeline(src, job.rect, job.mon, job.audio, job.cursor)
+        .ok_or("The selected area is too small")?;
     let out = open_output(&job.path, job.appended)?;
     let keep = out.try_clone().map_err(|e| {
         empty_cleanup(&out, &job.path);
@@ -874,21 +888,24 @@ pub struct RecState {
     step: Step,
     geo: Geo,
     audio: Audio,
+    /// From the config read at start: draw the mouse cursor. Not changed from the bar.
+    cursor: bool,
     collapsed: bool,
     win: recbar::Win,
 }
 
 impl RecState {
     /// The bar for `geo`, Armed, with sound off (consent is per recording, never remembered).
-    pub fn new(geo: Geo) -> Self {
-        Self::at(Step::Armed, geo)
+    pub fn new(geo: Geo, cursor: bool) -> Self {
+        Self::at(Step::Armed, geo, cursor)
     }
 
-    fn at(step: Step, geo: Geo) -> Self {
+    fn at(step: Step, geo: Geo, cursor: bool) -> Self {
         RecState {
             step,
             geo,
             audio: Audio::default(),
+            cursor,
             // A whole monitor has no room outside the video: the bar is a pill there from the start of the recording.
             collapsed: false,
             win: recbar::Win::default(),
@@ -915,7 +932,14 @@ impl RecState {
 }
 
 /// What Start launches: the area it was drawn for and the sound choice the bar showed when Start was pressed.
-fn job_for(geo: &Geo, audio: Audio, path: PathBuf, appended: bool, cancel: Arc<AtomicBool>) -> Job {
+fn job_for(
+    geo: &Geo,
+    audio: Audio,
+    cursor: bool,
+    path: PathBuf,
+    appended: bool,
+    cancel: Arc<AtomicBool>,
+) -> Job {
     Job {
         src: Source::for_session(),
         rect: geo.rect,
@@ -923,6 +947,7 @@ fn job_for(geo: &Geo, audio: Audio, path: PathBuf, appended: bool, cancel: Arc<A
         path,
         appended,
         audio,
+        cursor,
         cancel,
     }
 }
@@ -975,6 +1000,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
         step,
         geo,
         audio,
+        cursor,
         collapsed,
         win,
     } = st;
@@ -1038,7 +1064,14 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
             Ok(Some(p)) => match video_path(p) {
                 Ok((path, appended)) => {
                     let cancel = Arc::new(AtomicBool::new(false));
-                    let rx = start_job(job_for(geo, *audio, path, appended, cancel.clone()));
+                    let rx = start_job(job_for(
+                        geo,
+                        *audio,
+                        *cursor,
+                        path,
+                        appended,
+                        cancel.clone(),
+                    ));
                     Step::Starting {
                         rx,
                         cancel,
@@ -1341,52 +1374,65 @@ mod tests {
 
     #[test]
     fn pipeline_audio_branches() {
-        let mon = m(0, 0, 1920, 1080);
-        let wl = |a| pipeline(Source::Wayland { node: 7 }, r(0, 0, 640, 480), mon, a).unwrap();
-        let count = |t: &[String], w: &str| t.iter().filter(|x| x.as_str() == w).count();
-        // No audio: nothing audio-shaped, the muxer is not named.
-        let t = wl(NO_AUDIO);
-        for w in ["pulsesrc", "audiomixer", "voaacenc", "mux."] {
-            assert_eq!(count(&t, w), 0, "{w} without audio");
+        // The cursor setting never changes the audio branches.
+        for cursor in [true, false] {
+            let mon = m(0, 0, 1920, 1080);
+            let wl = |a| {
+                pipeline(
+                    Source::Wayland { node: 7 },
+                    r(0, 0, 640, 480),
+                    mon,
+                    a,
+                    cursor,
+                )
+                .unwrap()
+            };
+            let count = |t: &[String], w: &str| t.iter().filter(|x| x.as_str() == w).count();
+            // No audio: nothing audio-shaped, the muxer is not named.
+            let t = wl(NO_AUDIO);
+            for w in ["pulsesrc", "audiomixer", "voaacenc", "mux."] {
+                assert_eq!(count(&t, w), 0, "{w} without audio");
+            }
+            // Mic only: one pulsesrc on the default source, no mixer.
+            let t = wl(MIC);
+            assert_eq!(count(&t, "pulsesrc"), 1);
+            assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
+            assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 0);
+            assert_eq!(count(&t, "audiomixer"), 0);
+            // System only: the default sink's monitor.
+            let t = wl(SYS);
+            assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 1);
+            assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 0);
+            // Both: two sources into the mixer, one encoder, both chains end in the named muxer.
+            let t = wl(BOTH);
+            assert_eq!(count(&t, "pulsesrc"), 2);
+            assert_eq!(count(&t, "audiomixer"), 1);
+            assert!(t.contains(&"name=mix".to_string()));
+            assert_eq!(count(&t, "mix."), 2);
+            assert_eq!(count(&t, "voaacenc"), 1);
+            assert_eq!(count(&t, "mux."), 2, "audio and video chains end in mux.");
+            assert!(t.contains(&"name=mux".to_string()));
+            for a in [MIC, SYS, BOTH] {
+                let t = wl(a);
+                // 10 ms segments are set explicitly and every source is capped; 48 kHz stereo AAC.
+                assert_eq!(count(&t, "latency-time=10000"), count(&t, "pulsesrc"));
+                let cap = format!("num-buffers={AUDIO_BUFFERS}");
+                assert_eq!(count(&t, &cap), count(&t, "pulsesrc"));
+                assert!(t.contains(&"audio/x-raw,rate=48000,channels=2".to_string()));
+                // The named muxer chain comes last, after the video chain's `mux.`.
+                let v = t.iter().rposition(|x| x == "mux.").unwrap();
+                assert_eq!(t[v + 1], "mp4mux");
+                // No two `!` side by side, none first or last.
+                let n = t.len();
+                assert!(
+                    t.iter().enumerate().all(|(i, x)| x != "!"
+                        || (i > 0 && i + 1 < n && t[i + 1] != "!" && t[i - 1] != "!"))
+                );
+            }
+            // The same fixed words on X11.
+            let t = pipeline(Source::X11, r(0, 0, 64, 64), mon, MIC, true).unwrap();
+            assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
         }
-        // Mic only: one pulsesrc on the default source, no mixer.
-        let t = wl(MIC);
-        assert_eq!(count(&t, "pulsesrc"), 1);
-        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
-        assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 0);
-        assert_eq!(count(&t, "audiomixer"), 0);
-        // System only: the default sink's monitor.
-        let t = wl(SYS);
-        assert_eq!(count(&t, "device=@DEFAULT_MONITOR@"), 1);
-        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 0);
-        // Both: two sources into the mixer, one encoder, both chains end in the named muxer.
-        let t = wl(BOTH);
-        assert_eq!(count(&t, "pulsesrc"), 2);
-        assert_eq!(count(&t, "audiomixer"), 1);
-        assert!(t.contains(&"name=mix".to_string()));
-        assert_eq!(count(&t, "mix."), 2);
-        assert_eq!(count(&t, "voaacenc"), 1);
-        assert_eq!(count(&t, "mux."), 2, "audio and video chains end in mux.");
-        assert!(t.contains(&"name=mux".to_string()));
-        for a in [MIC, SYS, BOTH] {
-            let t = wl(a);
-            // 10 ms segments are set explicitly and every source is capped; 48 kHz stereo AAC.
-            assert_eq!(count(&t, "latency-time=10000"), count(&t, "pulsesrc"));
-            let cap = format!("num-buffers={AUDIO_BUFFERS}");
-            assert_eq!(count(&t, &cap), count(&t, "pulsesrc"));
-            assert!(t.contains(&"audio/x-raw,rate=48000,channels=2".to_string()));
-            // The named muxer chain comes last, after the video chain's `mux.`.
-            let v = t.iter().rposition(|x| x == "mux.").unwrap();
-            assert_eq!(t[v + 1], "mp4mux");
-            // No two `!` side by side, none first or last.
-            let n = t.len();
-            assert!(t.iter().enumerate().all(
-                |(i, x)| x != "!" || (i > 0 && i + 1 < n && t[i + 1] != "!" && t[i - 1] != "!")
-            ));
-        }
-        // The same fixed words on X11.
-        let t = pipeline(Source::X11, r(0, 0, 64, 64), mon, MIC).unwrap();
-        assert_eq!(count(&t, "device=@DEFAULT_SOURCE@"), 1);
     }
 
     #[test]
@@ -1396,7 +1442,7 @@ mod tests {
         let mon = m(0, 0, 1920, 1080);
         for audio in [NO_AUDIO, MIC, SYS, BOTH] {
             for src in [Source::Wayland { node: 1 }, Source::X11, Source::Test] {
-                let t = pipeline(src, r(0, 0, 640, 480), mon, audio).unwrap();
+                let t = pipeline(src, r(0, 0, 640, 480), mon, audio, true).unwrap();
                 let named: Vec<&String> = t
                     .iter()
                     .enumerate()
@@ -1423,17 +1469,31 @@ mod tests {
     #[test]
     fn pipeline_tokens_are_fixed() {
         let mon = m(0, 0, 1920, 1080);
-        for audio in [NO_AUDIO, MIC, SYS, BOTH] {
+        for (audio, cursor) in [NO_AUDIO, MIC, SYS, BOTH]
+            .into_iter()
+            .flat_map(|a| [(a, true), (a, false)])
+        {
             for (src, rect) in [
                 (Source::Wayland { node: 42 }, r(10, 20, 801, 601)),
                 (Source::X11, r(10, 20, 321, 241)),
                 (Source::Test, r(0, 0, 4, 4)),
             ] {
-                let t = pipeline(src, rect, mon, audio).unwrap();
+                let t = pipeline(src, rect, mon, audio, cursor).unwrap();
                 assert!(t.iter().all(|x| token_ok(x)), "bad token in {t:?}");
                 assert!(t.iter().all(|x| !x.starts_with('-')), "dash token in {t:?}");
                 assert_eq!(t[t.len() - 2..], ["fdsink", "fd=1"]);
             }
+        }
+        // The setting reaches X11 only as one of two literals.
+        for (cursor, want, other) in [
+            (true, "show-pointer=true", "show-pointer=false"),
+            (false, "show-pointer=false", "show-pointer=true"),
+        ] {
+            let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, NO_AUDIO, cursor).unwrap();
+            assert!(
+                t.contains(&want.to_string()) && !t.contains(&other.to_string()),
+                "{t:?}"
+            );
         }
         // `@` is no general character: only the two exact literals pass.
         assert!(!token_ok("device=@OTHER@") && !token_ok("@x") && !token_ok("a@b"));
@@ -1442,6 +1502,7 @@ mod tests {
             r(10, 20, 801, 601),
             mon,
             NO_AUDIO,
+            true,
         )
         .unwrap();
         assert_eq!(t[..3], ["pipewiresrc", "fd=0", "path=42"]);
@@ -1480,17 +1541,20 @@ mod tests {
             assert!(t.iter().any(|x| x.contains(w)), "{w} missing");
         }
         // X11, odd area: floored to even, end = start + size - 1.
-        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, NO_AUDIO).unwrap();
+        let t = pipeline(Source::X11, r(10, 20, 321, 241), mon, NO_AUDIO, true).unwrap();
         assert!(t.contains(&"endx=329".into()) && t.contains(&"endy=259".into()));
         assert!(t.contains(&format!("num-buffers={X11_BUFFERS}")));
         // Degenerate areas.
-        assert_eq!(pipeline(Source::X11, r(0, 0, 1, 50), mon, NO_AUDIO), None);
         assert_eq!(
-            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon, MIC),
+            pipeline(Source::X11, r(0, 0, 1, 50), mon, NO_AUDIO, true),
             None
         );
         assert_eq!(
-            pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon, BOTH),
+            pipeline(Source::Wayland { node: 1 }, r(0, 0, 50, 1), mon, MIC, true),
+            None
+        );
+        assert_eq!(
+            pipeline(Source::X11, r(u32::MAX - 1, 0, 4, 4), mon, BOTH, true),
             None
         );
     }
@@ -1715,7 +1779,7 @@ mod tests {
     #[test]
     fn exit_codes() {
         let g = Geo::new(r(0, 0, 10, 10), m(0, 0, 10, 10), None);
-        let e = |res| RecState::at(Step::Done(res), g).exit_code();
+        let e = |res| RecState::at(Step::Done(res), g, true).exit_code();
         assert_eq!(e(Ok("x".into())), crate::EXIT_DONE);
         assert_eq!(e(Err("x".into())), crate::EXIT_CAPTURE);
         assert_eq!(e(Err(CANCELLED.into())), crate::EXIT_CANCELLED);
@@ -1729,19 +1793,19 @@ mod tests {
 
     #[test]
     fn bar_starts_armed_with_sound_off_and_no_border_once_done() {
-        let st = RecState::new(geo());
+        let st = RecState::new(geo(), true);
         assert_eq!(st.audio, Audio::default(), "consent is per recording");
         assert!(matches!(st.step, Step::Armed) && !st.collapsed);
         assert_eq!(st.border().len(), 4);
         assert_eq!(st.exit_code(), crate::EXIT_CANCELLED);
-        let done = RecState::at(Step::Done(Ok("x".into())), geo());
+        let done = RecState::at(Step::Done(Ok("x".into())), geo(), true);
         assert!(
             done.border().is_empty(),
             "no border once the recording is over"
         );
         // A whole screen has no border at all.
         let full = Geo::new(r(0, 0, 1920, 1080), m(0, 0, 1920, 1080), None);
-        assert!(RecState::new(full).border().is_empty());
+        assert!(RecState::new(full, true).border().is_empty());
     }
 
     #[test]
@@ -1750,12 +1814,13 @@ mod tests {
             let j = job_for(
                 &geo(),
                 audio,
+                true,
                 PathBuf::from("/x.mp4"),
                 false,
                 Arc::default(),
             );
             assert_eq!((j.rect, j.mon, j.audio), (geo().rect, geo().mon, audio));
-            pipeline(Source::X11, j.rect, j.mon, j.audio)
+            pipeline(Source::X11, j.rect, j.mon, j.audio, j.cursor)
                 .unwrap()
                 .join(" ")
         };
@@ -1785,6 +1850,27 @@ mod tests {
             both.contains("audiomixer") && both.matches("pulsesrc").count() == 2,
             "{both}"
         );
+    }
+
+    #[test]
+    fn the_cursor_setting_reaches_the_job_and_leaves_consent_alone() {
+        for cursor in [true, false] {
+            let st = RecState::new(geo(), cursor);
+            assert_eq!((st.cursor, st.audio), (cursor, Audio::default()));
+            let j = job_for(
+                &geo(),
+                st.audio,
+                st.cursor,
+                PathBuf::from("/x.mp4"),
+                false,
+                Arc::default(),
+            );
+            assert_eq!(j.cursor, cursor);
+            let line = pipeline(Source::X11, j.rect, j.mon, j.audio, j.cursor)
+                .unwrap()
+                .join(" ");
+            assert_eq!(line.contains("show-pointer=true"), cursor, "{line}");
+        }
     }
 
     #[test]
@@ -2017,6 +2103,7 @@ mod tests {
             path: path.to_path_buf(),
             appended: false,
             audio,
+            cursor: true,
             cancel: Arc::new(AtomicBool::new(false)),
         });
         rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
