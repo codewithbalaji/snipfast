@@ -45,6 +45,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 | Way | How |
 |---|---|
 | **Debian and Ubuntu** | Download the `.deb` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and run `sudo apt install ./snipfast_<version>_amd64.deb`. It installs a ready `.desktop` file and icon. |
+| **Windows 10/11 (x64), early support** | Download the `.zip` only from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and unzip it into its own folder that only you can write, then run `snipfast.exe`. Check the download first: `Get-FileHash -Algorithm SHA256 <zip>` against `SHA256SUMS`, or `gh attestation verify <zip> --repo codewithbalaji/snipfast`. The exe is not code-signed, so Windows SmartScreen may warn. |
 | **Other Linux** | Download the `.tar.gz` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases), unpack it and run `snipfast`. Keep the binary somewhere only you can write, for example `~/.local/bin`. |
 | **From source** | Install Rust 1.95 or newer, then run `cargo build --release`. The binary is `target/release/snipfast`. No system `-dev` packages are needed to build. |
 
@@ -81,7 +82,7 @@ snipfast --capture --delay 5       # capture 5 s later
 
 - **No network.** There is no network code in SnipFast and no HTTP or TLS library in its dependency tree. Nothing is uploaded and nothing phones home. CI runs `cargo deny check` for licences, advisories and sources. See [the details and the limits of this claim](docs/privacy.md#no-network).
 - **No history, no logs.** SnipFast keeps no history and writes no logs. Its only files are an empty daemon lock and, on GNOME Wayland, the screen-cast restore token.
-- **The clipboard is yours to manage.** Copies go on the clipboard like any other image, so a clipboard manager may keep them. Set `clipboard_history = false` to ask managers not to, or `auto_copy = false` to stop automatic copies.
+- **The clipboard is yours to manage.** Copies go on the clipboard like any other image, so a clipboard manager may keep them. Set `clipboard_history = false` to ask managers not to (on Windows this also asks Win+V and managers that honour the markers; cloud clipboard sync is always excluded; not verified on a real machine yet), or `auto_copy = false` to stop automatic copies.
 - **Annotations do not redact.** Pixels under a highlight or shape are still in the file. Crop sensitive content out.
 - **Helper programs are checked.** OCR and recording run the system `tesseract` and `gst-launch-1.0` as child processes with fixed arguments and an almost empty environment.
 
@@ -99,7 +100,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows:** coming soon.
+- **Windows (early support, 10/11 x64):** rectangle, window, freeform and full-screen snips, the editor, copy and save. The tray and hotkey, text recognition and video recording are coming soon. Checked on Windows 11 at 125% scaling with one monitor, in a debug build. Not verified: the release exe, other scales, several monitors, and the clipboard exclusions on a real machine. See [limitations](docs/limitations.md).
 - **The recording bar is new.** Its behaviour on GNOME (staying above other windows, XWayland) and recording sound from a real microphone or system output were not checked by the developer yet; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only.**

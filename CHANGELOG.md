@@ -4,6 +4,21 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+
+- **Windows 10/11 x64, early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). The tray and hotkey, text recognition and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness and loads DLLs from System32 only. Runtime checks on a real machine are listed in docs/limitations.md.
+
+### Fixed
+
+- Windows: image copies now carry the cloud-sync exclusion and, with `clipboard_history = false` (and for the idle copies while you edit), the Win+V and clipboard-manager markers. Before, the image path set none of them.
+- Windows: automatic copies no longer overwrite something you copied in another app while editing; SnipFast follows the clipboard sequence number, skips the copy and says so in the status line.
+- Windows: a script that starts `snipfast --capture` with stderr redirected no longer waits on an error window.
+
+### Changed
+
+- Windows: the Text tool is disabled with the tooltip "Text recognition is coming soon on Windows".
+- CI runs the tests on Windows too.
+
 ## [0.1.3] - 2026-12-07
 
 ### Added

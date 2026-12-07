@@ -1,6 +1,6 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui. Windows support is coming soon. Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows 10/11 x64 support (the tray, OCR and recording are Linux only for now). Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
@@ -56,7 +56,9 @@ Do not commit large media. Screenshots for the README come from `scripts/ui-shot
 
 ## Releases (maintainer)
 
-Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
+Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, the Windows x86_64 `.zip` (early support, unsigned), `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
+
+Before tagging, build the Windows exe on a Windows machine the way the workflow does (`$env:RUSTFLAGS='-C target-feature=+crt-static -C link-arg=/DEPENDENTLOADFLAG:0x800'`, then `cargo build --release --locked --target x86_64-pc-windows-msvc`, then clear `RUSTFLAGS`) and run it by hand: start it from Explorer (no console window), take a snip, copy and paste, and run `--version` in a terminal. CI cannot start a GUI, and the release-only GUI subsystem is not built by the CI test job.
 
 TODO: an AppImage and a Flatpak. Flatpak needs tesseract and the video encoder bundled first, and its sandbox rules for the portals checked. These are not done, so no workflow exists for them.
 
