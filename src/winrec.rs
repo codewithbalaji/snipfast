@@ -1827,11 +1827,11 @@ mod tests {
 
     /// Opt-in: records the real screen and whatever this PC plays during 5 s (nothing is played by the test). The check
     /// comes before any setup, so a plain `--ignored` run touches no audio device: the test passes silently (without
-    /// testing anything) unless SNIPFAST_TEST_SOUND=1 is set.
+    /// testing anything) unless SNIPFAST_RUN_SOUND_TEST=1 is set.
     #[test]
-    #[ignore = "records the real screen and the system sound; needs SNIPFAST_TEST_SOUND=1"]
+    #[ignore = "records the real screen and the system sound; needs SNIPFAST_RUN_SOUND_TEST=1"]
     fn records_with_system_sound() {
-        if std::env::var("SNIPFAST_TEST_SOUND").as_deref() != Ok("1") {
+        if std::env::var("SNIPFAST_RUN_SOUND_TEST").as_deref() != Ok("1") {
             return;
         }
         let audio = Audio {
@@ -1845,11 +1845,11 @@ mod tests {
     }
 
     /// Opt-in: opens the real microphone for 2 s. A PC without one, or with access off, refuses with its text. Passes
-    /// silently (without testing anything) unless SNIPFAST_TEST_MIC=1 is set.
+    /// silently (without testing anything) unless SNIPFAST_RUN_MIC_TEST=1 is set.
     #[test]
-    #[ignore = "opens the microphone; needs SNIPFAST_TEST_MIC=1"]
+    #[ignore = "opens the microphone; needs SNIPFAST_RUN_MIC_TEST=1"]
     fn records_microphone_when_asked() {
-        if std::env::var("SNIPFAST_TEST_MIC").as_deref() != Ok("1") {
+        if std::env::var("SNIPFAST_RUN_MIC_TEST").as_deref() != Ok("1") {
             return;
         }
         let audio = Audio {
