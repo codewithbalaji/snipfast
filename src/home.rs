@@ -196,15 +196,6 @@ pub fn ui(
                         if ui::menu_item(ui, Some(ui::SETTINGS), "Settings", false).clicked() {
                             open_settings = true;
                         }
-                        #[cfg(target_os = "linux")]
-                        if manage_permission() {
-                            ui.set_min_width(250.0); // the longer entry must not touch the edge
-                            if ui::menu_item(ui, Some(ui::CAMERA), "Screenshot permission", false)
-                                .clicked()
-                            {
-                                open_perm_card(st);
-                            }
-                        }
                         if ui::menu_item(ui, Some(ui::ABOUT), "About", false).clicked() {
                             st.about = true;
                         }
@@ -291,7 +282,7 @@ fn settings_card(st: &mut HomeState, ctx: &egui::Context) {
     }
 }
 
-/// The permission card is offered (menu entry and Settings row): Linux, Wayland session on GNOME.
+/// The permission card is offered (the Settings row): Linux, Wayland session on GNOME.
 #[cfg(target_os = "linux")]
 fn manage_permission() -> bool {
     crate::perm::gnome_wayland()
@@ -304,7 +295,7 @@ fn can_manage_permission() -> bool {
     false
 }
 
-/// Opens the permission card (the menu entry and the Settings row share this).
+/// Opens the permission card (the Settings row's Manage button).
 #[cfg(target_os = "linux")]
 fn open_perm_card(st: &mut HomeState) {
     st.onboard_rx = None;

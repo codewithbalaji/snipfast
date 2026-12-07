@@ -74,12 +74,12 @@ pub fn onboard_at_launch(m: Marker, wayland_session: bool, p: Perm) -> bool {
 }
 
 /// `XDG_CURRENT_DESKTOP` is a colon-separated list; true when one entry is GNOME (any case). Only decides whether
-/// the card and the menu entry are shown, never a permission-store call.
+/// the card and the Settings row are shown, never a permission-store call.
 pub fn is_gnome(desktop: Option<&str>) -> bool {
     desktop.is_some_and(|d| d.split(':').any(|e| e.eq_ignore_ascii_case("gnome")))
 }
 
-/// Wayland session on GNOME: the only place the card is offered unasked (first run and the menu entry).
+/// Wayland session on GNOME: the only place the card is offered unasked (first run and the Settings row).
 pub fn gnome_wayland() -> bool {
     crate::platform::wayland() && is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref())
 }
@@ -250,7 +250,7 @@ const FAILURE_H: f32 = 320.0;
 const CONSENT: [&str; 3] = [
     "Allow SnipFast to take screenshots without GNOME asking. It only captures when you start a snip.",
     "This covers anything that runs as io.github.codewithbalaji.SnipFast, including the Flatpak.",
-    "It stays until you remove it, also after you uninstall SnipFast: More > Screenshot permission > Remove.",
+    "It stays until you remove it, also after you uninstall SnipFast: Settings > Screenshot permission > Manage… > Remove.",
 ];
 
 const STORE_ERR: &str = "Could not reach the permission store.";
@@ -313,7 +313,7 @@ impl CardState {
         }
     }
 
-    /// The menu entry: reads the store (one `GetPermission`) while the card is open.
+    /// From the Settings row: reads the store (one `GetPermission`) while the card is open.
     pub fn checking() -> Self {
         CardState {
             perm: None,

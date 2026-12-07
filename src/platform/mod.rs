@@ -25,7 +25,7 @@ pub enum CaptureError {
 }
 
 /// Plain text for a refused screenshot when no card is shown.
-pub const DENIED: &str = "Screenshot permission denied by the desktop portal. Allow it with More > Screenshot permission, or see docs/daemon.md.";
+pub const DENIED: &str = "Screenshot permission denied by the desktop portal. Allow it with Settings > Screenshot permission, or see docs/daemon.md.";
 
 /// Shown when the recording portal refuses (the screenshot refusal has its own text and card).
 #[cfg(target_os = "linux")]
