@@ -517,12 +517,16 @@ pub fn hint(ui: &mut Ui, pieces: &[(impl AsRef<str>, bool)]) -> Response {
         .collect();
     let total: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
     let rect = ui.max_rect();
-    let id = ui.allocate_rect(rect, Sense::empty()).id;
+    ui.advance_cursor_after_rect(rect);
     // Hover and the tooltip belong to the text only, not the whole panel (the tooltip is placed under this rect).
     let h = galleys.iter().map(|(g, _)| g.size().y).fold(0.0, f32::max);
+    let w = total + 0.5 * galleys.iter().filter(|(_, bold)| *bold).count() as f32; // bold pieces are drawn 0.5 px wider
     let r = ui.interact(
-        Rect::from_center_size(rect.center(), vec2(total, h)),
-        id.with("hint"),
+        Rect::from_min_size(
+            pos2(rect.center().x - total / 2.0, rect.center().y - h / 2.0),
+            vec2(w, h),
+        ),
+        ui.scope_id().with("hint"),
         Sense::hover(),
     );
     describe(
