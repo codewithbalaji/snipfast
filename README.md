@@ -2,7 +2,7 @@
   <img src="assets/brand/snipfast-logo.svg" alt="SnipFast logo" width="320">
 </p>
 
-<p align="center"><strong>Snip it, mark it, copy the text, record it. Nothing leaves your computer.</strong><br>A small screenshot and screen recording tool for Linux, on Wayland and X11.</p>
+<p align="center"><strong>Snip it, mark it, copy the text, record it. Nothing leaves your computer.</strong><br>A small screenshot and screen recording tool for Linux (Wayland and X11) and Windows.</p>
 
 <p align="center">
   <a href="https://github.com/codewithbalaji/snipfast/releases"><strong>Download</strong></a> ·
@@ -14,11 +14,11 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-e8590c" alt="Built with Rust"></a>
-  <a href="docs/limitations.md"><img src="https://img.shields.io/badge/Linux_%C2%B7_Wayland_%C2%B7_X11-24292f" alt="Linux, Wayland and X11"></a>
+  <a href="docs/limitations.md"><img src="https://img.shields.io/badge/Linux_%C2%B7_Windows-24292f" alt="Linux and Windows"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-e8590c" alt="MIT license"></a>
 </p>
 
-SnipFast is an open source snipping tool and screenshot tool for Linux on Wayland and X11. Capture an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR, or record your screen as an MP4. It is one small Rust app (egui) that works offline. Press the hotkey, drag, paste. [See the measurements](docs/measurements.md).
+SnipFast is an open source snipping tool and screenshot tool for Linux (Wayland and X11) and Windows 10 and 11. Capture an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR, or record your screen as an MP4. It is one small Rust app (egui) that works offline. Press the hotkey, drag, paste. [See the measurements](docs/measurements.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -36,7 +36,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 | **Copy text (OCR)** | The Text tool finds the lines of text in a snip. Copy all of it, or click a line to copy just that one. On Linux it uses the system `tesseract` (English only); on Windows the OCR engine that is part of Windows, in your Windows language list. |
 | **Record your screen** | Record an area or a screen to an H.264 MP4 with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (off by default; on Windows checked by hand on Windows 11, build 26300). |
 | **Tray and hotkey** | `snipfast --daemon` keeps a tray icon and a global hotkey (Super+Shift+S by default, Ctrl+Shift+Print on Windows) running. |
-| **Wayland and X11** | Uses the desktop portals on Wayland (tested on GNOME) and RandR on X11. |
+| **Linux and Windows** | Linux: the desktop portals on Wayland (tested on GNOME) and RandR on X11. Windows: Windows 10 (version 1703 or later) and 11, x64; one portable `snipfast.exe`, nothing to install. |
 | **Light and dark** | Follows the system theme. |
 | **Private by design** | No network code, no telemetry, no history, no logs. See [Privacy](#privacy). |
 
@@ -45,7 +45,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 | Way | How |
 |---|---|
 | **Debian and Ubuntu** | Download the `.deb` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and run `sudo apt install ./snipfast_<version>_amd64.deb`. It installs a ready `.desktop` file and icon. |
-| **Windows (x64), early support** | Needs Windows 10 version 1703 or later, or Windows 11. Download the `.zip` only from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and unzip it into its own folder that only you can write, then run `snipfast.exe`. Check the download first: `Get-FileHash -Algorithm SHA256 <zip>` against `SHA256SUMS`, or `gh attestation verify <zip> --repo codewithbalaji/snipfast`. The exe is not code-signed, so Windows SmartScreen may warn. |
+| **Windows 10 and 11 (x64)** | Needs Windows 10 version 1703 or later, or Windows 11. Download the `.zip` only from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases) and unzip it into its own folder that only you can write, then run `snipfast.exe`. Check the download first: `Get-FileHash -Algorithm SHA256 <zip>` against `SHA256SUMS`, or `gh attestation verify <zip> --repo codewithbalaji/snipfast`. The exe is not code-signed, so Windows SmartScreen may warn. |
 | **Other Linux** | Download the `.tar.gz` from [GitHub Releases](https://github.com/codewithbalaji/snipfast/releases), unpack it and run `snipfast`. Keep the binary somewhere only you can write, for example `~/.local/bin`. |
 | **From source** | Install Rust 1.95 or newer, then run `cargo build --release`. The binary is `target/release/snipfast`. No system `-dev` packages are needed to build. |
 
@@ -54,7 +54,7 @@ Packages SnipFast uses at run time. Both are optional, and a missing one only tu
 | For | Packages |
 |---|---|
 | Copy text (OCR), Linux | `sudo apt install tesseract-ocr` (Windows needs nothing) |
-| Screen recording | `sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` (and `setpriv` from util-linux, which Ubuntu has) |
+| Screen recording, Linux | `sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` (and `setpriv` from util-linux, which Ubuntu has). Windows needs nothing. |
 
 On Wayland you need a working `xdg-desktop-portal` with a Screenshot backend (xdg-desktop-portal-gnome or xdg-desktop-portal-kde). Tested on GNOME 50 and on X11 only; KDE is not checked.
 
@@ -62,7 +62,7 @@ On Wayland you need a working `xdg-desktop-portal` with a Screenshot backend (xd
 
 ## Quick start
 
-1. Start **SnipFast** from the app grid, or run `snipfast`. The main window has New, a photo/video toggle, a mode dropdown and a delay dropdown.
+1. Start **SnipFast** from the app grid (Linux), from `snipfast.exe` or a pinned shortcut (Windows), or run `snipfast`. The main window has New, a photo/video toggle, a mode dropdown and a delay dropdown.
 2. Press **New** (or Ctrl+N). Drag over what you want. Esc cancels. The snip is copied to the clipboard right away, and the editor opens.
 3. Mark it up, press **Text** to copy the words out of it, then Copy (Ctrl+C) or Save (Ctrl+S).
 
@@ -100,7 +100,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, text recognition, copy and save. The tray and hotkey work (see [daemon](docs/daemon.md#windows)). Video recording works, with microphone and system sound (checked by hand on Windows 11, build 26300) (see [Recording](docs/recording.md#windows)). Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link, text recognition (with its System32-only DLL lookup). Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling (text recognition box alignment included), several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
+- **Windows (Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, text recognition, copy and save. The tray and hotkey work (see [daemon](docs/daemon.md#windows)). Video recording works, with microphone and system sound (checked by hand on Windows 11, build 26300) (see [Recording](docs/recording.md#windows)). Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link, text recognition (with its System32-only DLL lookup). Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling (text recognition box alignment included), several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
 - **The recording bar is new.** Its behaviour on GNOME (staying above other windows, XWayland) and recording sound from a real microphone or system output were not checked by the developer yet; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only on Linux.** On Windows it follows your Windows language list.
