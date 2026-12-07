@@ -1104,6 +1104,7 @@ fn finish(rec: &mut Recorder, end: Result<(), String>, stopped: bool) -> Result<
         stopped,
         &file_name(&rec.path),
     )
+    .map(|s| crate::winrec::with_note(s, rec.lost()))
 }
 
 /// What the window says when the recorder has ended. `stopped`: we asked it to stop. `bytes` is 0 until a frame was
