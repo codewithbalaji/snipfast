@@ -2,7 +2,7 @@
 //! hotkey (`RegisterHotKey`), and runs their message loop. It never reads the config, never attaches a console and only
 //! sends a typed `Action` to `run_loop`. The window procs that run on this thread are tray-icon's and muda's: messages
 //! SENT to their windows run inside `GetMessageW`, never through our loop. A program on this desktop at our integrity
-//! level (or higher) can send forged ones and crash the daemon (accepted, docs/privacy.md). Programs at a lower
+//! level (or higher) can send forged ones and crash the daemon or corrupt its memory (accepted, docs/privacy.md). Programs at a lower
 //! integrity level are blocked by UIPI (not tested).
 use super::{Action, Hotkey, Msg, NEW, TRAY_DELAYS, TRAY_MODES};
 use crate::{brand, config, home};
@@ -199,14 +199,19 @@ fn run_thread(hk: Option<Hotkey>, tx: mpsc::Sender<Msg>, ready: mpsc::Sender<boo
             continue; // thread messages are never dispatched
         }
         // tray-icon and muda only ever *send* WM_DESTROY, 201 (muda theme) and 6003/6004/6006 (tray-icon updates),
-        // which carry pointers; a posted copy is forged, so drop it.
+        // which carry pointers; a posted copy is forged, so drop it. Also dropped: WM_NCDESTROY 0x82 (tears down muda's
+        // subclass) and WM_UAHDRAWMENU/WM_UAHDRAWMENUITEM 0x91/0x92 (muda reads their lparam as a pointer).
         // shortcut: ids of tray-icon 0.28 / muda 0.22; recheck them on every update of either crate.
-        if matches!(msg.message, 0x0002 | 201 | 6003 | 6004 | 6006) {
+        if matches!(
+            msg.message,
+            0x0002 | 0x0082 | 0x0091 | 0x0092 | 201 | 6003 | 6004 | 6006
+        ) {
             continue;
         }
-        // SAFETY: msg came from GetMessageW on this thread and its window is tray-icon's hidden window. The only window
-        // procs here are tray-icon's and muda's; posted copies of their pointer messages are dropped above. A program on
-        // this desktop at our integrity level can still SendMessage them and crash the daemon (accepted, docs/privacy.md).
+        // SAFETY: msg came from GetMessageW on this thread and its window is on this thread (tray-icon's hidden window,
+        // or a system IME window). Posted copies of tray-icon's and muda's pointer messages are dropped above, except
+        // while the tray menu is open (its modal loop dispatches them). A program at our integrity level can crash the
+        // daemon either way (accepted, docs/privacy.md).
         unsafe { DispatchMessageW(&msg) };
         while let Ok(e) = TrayIconEvent::receiver().try_recv() {
             // `_`: the enum is non_exhaustive; only a left click's release starts a snip.
@@ -289,7 +294,10 @@ mod tests {
                         }
                     }
                 }
-                MenuItemKind::Predefined(_) => lines.push("--".into()),
+                MenuItemKind::Predefined(p) => {
+                    assert!(p.text().is_empty(), "only separator() is allowed");
+                    lines.push("--".into());
+                }
                 _ => lines.push("?".into()),
             }
         }
