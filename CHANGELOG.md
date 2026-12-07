@@ -12,6 +12,8 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Changed
 
+- **The "..." menu no longer has a separate Screenshot permission entry.** The permission card is opened from Settings > Screenshot permission > Manage… (GNOME Wayland only); the text in the card, in the refusal message and in the docs says so. The first-run card and the card after a refused snip are unchanged.
+- The Settings card has more room at the sides and between sections, no footer, and fits the default window without scrolling.
 - **SnipFast now writes `config.toml`, only from the Settings card.** It changes only the key you changed, keeps your comments, refuses links, other users' files, files over 64 KiB, invalid files and odd layouts, and writes a new file as 0600 in a 0700 folder. See `docs/configuration.md`.
 - The config file is read with a 64 KiB limit and only as a plain file (a link to a config in a dotfiles folder is still followed for reading, never for writing). Parse errors on stderr show the message and line number, not the line. A new config folder is 0700.
 - The daemon turns `default_mode = "window"` into Rectangle when Window is not allowed (clipboard history off on Wayland), instead of starting a snip that is then refused.
