@@ -534,6 +534,7 @@ fn main() -> ExitCode {
     platform::startup();
     let cmd = parse_args(std::env::args().skip(1));
     // GUI paths never attach. --help/--version started from Win+R stay silent (no console to show them in).
+    // Daemon only while it is the Windows stub (prints and exits); WIN-2 must drop it from this list.
     #[cfg(windows)]
     if matches!(cmd, Err(_) | Ok(Cmd::Help | Cmd::Version | Cmd::Daemon)) {
         platform::attach_console();

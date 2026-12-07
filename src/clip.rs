@@ -133,7 +133,10 @@ fn set_image_windows(
 /// BITMAPV5HEADER + bottom-up BGRA rows, the same bytes arboard writes for CF_DIBV5. None if the size does not fit.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn dibv5(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let (wi, hi) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
+    // Zero would panic in chunks_exact below; the header fields are signed, so w and h must fit i32.
+    if w == 0 || h == 0 || i32::try_from(w).is_err() || i32::try_from(h).is_err() {
+        return None;
+    }
     let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     if rgba.len() != len {
         return None;
@@ -141,7 +144,7 @@ fn dibv5(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let size = u32::try_from(len).ok()?;
     #[rustfmt::skip]
     let header: [u32; 31] = [
-        124, wi as u32, hi as u32, 0x0020_0001, // size, width, +height (bottom-up), planes 1 | 32 bpp
+        124, w, h, 0x0020_0001, // size, width, +height (bottom-up), planes 1 | 32 bpp
         3, size, 0, 0, 0, 0,                    // BI_BITFIELDS, image size, pels per meter x2, colors used, important
         0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000, // R G B A masks
         0x7352_4742,                            // LCS_sRGB
@@ -339,6 +342,8 @@ mod tests {
         assert_eq!(&d[124..128], &[10, 9, 8, 11]); // first output row = source bottom row, BGRA
         assert_eq!(&d[132..136], &[2, 1, 0, 3]);
         assert_eq!(dibv5(2, 2, &[0; 15]), None);
+        assert_eq!(dibv5(0, 1, &[]), None);
+        assert_eq!(dibv5(1, 0, &[]), None);
     }
 
     #[test]
