@@ -571,6 +571,8 @@ struct Session {
     token: i64,
     /// Set by the Closed handler (the monitor went away). The handler touches nothing else.
     closed: Arc<AtomicBool>,
+    /// The bar's cancel (set while it says Starting): the recording ends and no file is kept, however far it got.
+    cancel: Arc<AtomicBool>,
     staging: ID3D11Texture2D,
     ctx: ID3D11DeviceContext,
     writer: Writer,
@@ -662,6 +664,7 @@ fn open(job: &Job) -> R<Session> {
         item,
         token,
         closed,
+        cancel: job.cancel.clone(),
         staging: tex,
         ctx,
         writer,
@@ -676,13 +679,15 @@ fn open(job: &Job) -> R<Session> {
 impl Session {
     /// Runs until Stop (or the sender is gone), the monitor goes away or changes size, or an error. Then it writes the
     /// last frame at the wall-clock time, closes the capture, finalizes, and removes the file if no frame was written.
-    /// The first error is the result; the rest of the shutdown still runs.
+    /// The first error is the result; the rest of the shutdown still runs. A cancel ends it without the last frame and
+    /// removes the file (result `CANCELLED`).
     fn record(self, stop: &Receiver<()>, frames: &AtomicU64) -> R<()> {
         let (w, h) = self.size;
         // t0 is the QPC time of the first written frame's capture; last is the time the last frame was written at.
         let (mut t0, mut last): (Option<i64>, Option<i64>) = (None, None);
         let (mut dirty, mut shot) = (false, 0i64);
         let mut res: R<()> = Ok(());
+        let mut cancelled = false;
         let put = |t: i64| {
             write(
                 &self.loaded,
@@ -694,6 +699,11 @@ impl Session {
             )
         };
         loop {
+            // First, so a cancel that comes together with the stop wins (the bar sets cancel before it stops).
+            if self.cancel.load(SeqCst) {
+                cancelled = true;
+                break;
+            }
             // Anything but "nothing yet" (a message or a dropped sender) is a stop, so there is no invisible recording.
             if self.closed.load(SeqCst) || !matches!(stop.try_recv(), Err(TryRecvError::Empty)) {
                 break;
@@ -749,6 +759,7 @@ impl Session {
         }
         // Media Foundation fills still periods itself; this one extra frame makes the file end where the clock did.
         if res.is_ok()
+            && !cancelled
             && let (Some(t), Some(l)) = (t0, last)
         {
             let now = qpc() - t;
@@ -759,6 +770,12 @@ impl Session {
         let _ = self.session.Close();
         let _ = self.item.RemoveClosed(self.token);
         let _ = self.pool.Close();
+        if cancelled {
+            let _ = finalize(&self.loaded, &self.writer); // its result does not matter, the file goes
+            let Session { writer, path, .. } = self;
+            discard(writer, &path);
+            return Err(crate::record::CANCELLED.into());
+        }
         let fin = finalize(&self.loaded, &self.writer);
         let wrote = last.is_some();
         // A recording without a frame has nothing to finalize: its error does not matter, the file goes.
@@ -1113,6 +1130,31 @@ mod tests {
         let res = rx.recv_timeout(Duration::from_secs(15)).unwrap();
         assert_eq!(res.err().as_deref(), Some(crate::record::CANCELLED));
         assert!(!f.exists());
+    }
+
+    /// The bar's cancel while it says Starting can arrive after the first frame: no file is kept.
+    #[test]
+    #[ignore = "records the real screen"]
+    fn cancel_after_start_leaves_no_file() {
+        init();
+        let d = temp("cancel-after");
+        let f = d.0.join("t.mp4");
+        let j = job(&f, true, false, false);
+        let cancel = j.cancel.clone();
+        let rx = start_job(j);
+        let mut rec = rx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
+        let t = Instant::now();
+        while rec.bytes() == 0 && t.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(rec.bytes() > 0, "no frame within 5 s");
+        cancel.store(true, SeqCst);
+        rec.stop();
+        assert_eq!(
+            wait_end(&mut rec),
+            Some(Err(crate::record::CANCELLED.to_string()))
+        );
+        assert!(!f.exists(), "a cancelled recording left a file");
     }
 
     /// Duration in seconds from the mvhd box (version 0 or 1).
