@@ -496,7 +496,8 @@ mod win {
     use super::*;
     use image::imageops;
     use std::path::Path;
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Mutex, OnceLock, TryLockError};
+    use std::time::Duration;
     use windows::Foundation::Rect;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
@@ -519,11 +520,12 @@ mod win {
         format!("Text detection failed (Windows OCR {:#010x})", e.code().0)
     }
 
-    /// First of PLANTED present in `dir` (symlink_metadata: broken links count too; case-insensitive on Windows).
+    /// First of PLANTED present in `dir`. Only NotFound means absent: any other error (access denied, ...) fails
+    /// closed. symlink_metadata: broken links count too; names are case-insensitive on Windows.
     fn planted(dir: &Path) -> Option<&'static str> {
-        PLANTED
-            .into_iter()
-            .find(|n| dir.join(n).symlink_metadata().is_ok())
+        PLANTED.into_iter().find(|n| {
+            !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
     }
 
     /// Only a working engine is kept: a language added later is picked up by the next run.
@@ -544,7 +546,7 @@ mod win {
         let e = OcrEngine::TryCreateFromUserProfileLanguages()
             // A null engine (HRESULT 0) is "no OCR language"; anything else is a real failure.
             .map_err(|e| {
-                if e.code().is_ok() {
+                if e.code().0 == 0 {
                     NO_LANG.to_string()
                 } else {
                     failed(&e)
@@ -557,21 +559,28 @@ mod win {
         let engine = engine()?;
         let (w, h) = img.dimensions();
         let s = scale(w, h);
+        // One run at a time: a second concurrent RecognizeAsync on the engine fails with E_ABORT (measured), and a
+        // cancelled run keeps going in its thread while the next one starts. Taken before any pixel copy is made, so a
+        // waiting run holds none; a cancelled waiter returns at once.
+        static BUSY: Mutex<()> = Mutex::new(());
+        let _turn = loop {
+            match BUSY.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if job.is_cancelled() => return Err(CANCELLED.into()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        if job.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
         // Composite onto white, then resize (as on Linux). No inversion: Windows OCR reads dark themes as they are (measured).
         let mut rgb = on_white(img);
         if s > 1 {
             rgb = imageops::resize(&rgb, w * s, h * s, imageops::FilterType::Triangle);
         }
-        // One run at a time: a second concurrent RecognizeAsync on the engine fails with E_ABORT (measured), and a
-        // cancelled run keeps going in its thread while the next one starts. Waiting here is the price.
-        let found = {
-            static BUSY: Mutex<()> = Mutex::new(());
-            let _turn = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-            if job.is_cancelled() {
-                return Err(CANCELLED.into());
-            }
-            run(engine, rgb).map_err(|e| failed(&e))?
-        };
+        let found = run(engine, rgb).map_err(|e| failed(&e))?;
+        drop(_turn);
         if job.is_cancelled() {
             return Err(CANCELLED.into());
         }
@@ -588,8 +597,9 @@ mod win {
     }
 
     /// Lines in the engine's order with the union of their word boxes, in `rgb` px. Each copy is dropped once used.
-    /// shortcut: a started run is neither interrupted nor timed out (160 ms for a dense 1080p, measured); store the
+    /// shortcut: a started run is neither interrupted nor timed out (191 ms for a dense 1080p, measured); store the
     /// IAsyncOperation in Job and Cancel() it (or poll Status with a deadline) if long or stuck runs are reported.
+    /// A stuck run holds BUSY, so later runs wait until the app is restarted (cancelled waiters return).
     fn run(engine: &OcrEngine, rgb: RgbImage) -> windows::core::Result<Vec<(String, [i32; 4])>> {
         let (w, h) = (rgb.width() as i32, rgb.height() as i32);
         let mut bgra = Vec::with_capacity(rgb.as_raw().len() / 3 * 4);
@@ -645,7 +655,7 @@ mod win {
 
     #[cfg(test)]
     mod tests {
-        use super::super::tests::{have_engine, tiled};
+        use super::super::tests::{fixture, have_engine, tiled};
         use super::*;
         use std::time::Instant;
 
@@ -682,7 +692,50 @@ mod win {
         }
 
         #[test]
+        fn planted_check_treats_only_not_found_as_absent() {
+            // A folder that does not exist: NotFound for every name, so none is "planted".
+            let missing =
+                std::env::temp_dir().join(format!("snipfast-none-{}", std::process::id()));
+            assert_eq!(planted(&missing), None);
+        }
+
+        #[test]
+        fn concurrent_runs_all_succeed() {
+            if !have_engine() {
+                return;
+            }
+            let img = fixture();
+            let counts: Vec<usize> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..3)
+                    .map(|_| s.spawn(|| recognize(&img, [0, 0], &Job::default()).map(|l| l.len())))
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
+            });
+            assert!(
+                counts[0] > 0 && counts.iter().all(|&c| c == counts[0]),
+                "runs differ"
+            );
+        }
+
+        #[test]
+        fn cancelled_waiter_returns_while_another_run_holds_the_engine() {
+            if !have_engine() {
+                return;
+            }
+            let big = tiled(1920, 1080);
+            std::thread::scope(|s| {
+                s.spawn(|| recognize(&big, [0, 0], &Job::default()));
+                std::thread::sleep(Duration::from_millis(30));
+                let job = Job::default();
+                job.cancel();
+                let r = recognize(&fixture(), [0, 0], &job);
+                assert!(r.err().as_deref() == Some(CANCELLED));
+            });
+        }
+
+        #[test]
         fn max_side_within_engine() {
+            let _ = engine(); // activate through the guarded path first
             match OcrEngine::MaxImageDimension() {
                 Ok(n) => assert!(MAX_SIDE <= n, "MAX_SIDE above the engine limit"),
                 Err(_) => eprintln!("skipped: MaxImageDimension failed"),
@@ -926,5 +979,8 @@ mod tests {
         }
         let img = RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]));
         assert!(recognize(&img, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()));
+        // A thin tall strip: 2x would pass the engine's side limit, so it stays 1x.
+        let strip = RgbaImage::from_pixel(16, 6000, image::Rgba([255, 255, 255, 255]));
+        assert!(recognize(&strip, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()));
     }
 }

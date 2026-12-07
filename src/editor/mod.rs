@@ -41,7 +41,7 @@ struct Brush {
 /// The lines of one run, or why there are none.
 type Found = Result<Vec<ocr::Line>, String>;
 
-/// One text-detection run (one tesseract process at most). Dropping it cancels the run (and on Linux kills tesseract at once).
+/// One text-detection run. Dropping it cancels the run (and on Linux kills tesseract at once).
 struct Worker {
     crop: Option<PxRect>,
     /// None once the result was taken (or dropped).
@@ -290,7 +290,7 @@ impl EditorState {
         if cfg.auto_copy {
             // First auto-copy (M1): the unedited base (rev 0), with the user's history setting.
             let res = clip.copy(Cow::Borrowed(&st.doc.base), cfg.clipboard_history, false);
-            st.note_copy(res, cfg.clipboard_history);
+            st.note_copy(res, cfg.clipboard_history, false);
         }
         st
     }
@@ -324,17 +324,21 @@ impl EditorState {
     /// replace our own last copy.
     fn copy_current(&mut self, ctx: &egui::Context, clip: &mut Clip, history: bool, auto: bool) {
         let res = clip.copy(self.flat(ctx), history, auto);
-        self.note_copy(res, history);
+        self.note_copy(res, history, auto);
     }
 
-    /// Record the result of a copy of the current rev (the rev actually copied).
-    fn note_copy(&mut self, res: Result<(), String>, history: bool) {
+    /// Record the result of a copy of the current rev (the rev actually copied). A silent automatic copy does not
+    /// replace the text-detection result in the Text tool's status line.
+    fn note_copy(&mut self, res: Result<(), String>, history: bool, auto: bool) {
         let rev = self.doc.rev;
         self.copy_tried_rev = Some(rev);
         match res {
             Ok(()) => {
                 self.copied = Some((rev, history));
-                self.status = "Copied".into();
+                let summary = self
+                    .text_summary()
+                    .filter(|_| auto && self.tool == Tool::Text);
+                self.status = summary.unwrap_or_else(|| "Copied".into());
             }
             Err(e) => self.status = e,
         }
@@ -805,6 +809,14 @@ fn skip_to(ui: &mut egui::Ui, x: f32) {
 }
 
 /// Another tool was picked: leave any stroke, crop draft and so on behind.
+/// Clicking the active Text tool after a failed run (no OCR language, a planted DLL) runs it again; a successful
+/// result stays (one run per crop).
+fn retry_failed_text(st: &mut EditorState) {
+    if st.ocr.worker.is_none() && matches!(&st.ocr.done, Some((c, Err(_))) if *c == st.doc.crop()) {
+        st.ocr.done = None;
+    }
+}
+
 fn tool_changed(st: &mut EditorState, before: Tool) {
     if st.tool != before {
         st.draft = None;
@@ -905,9 +917,13 @@ fn bar_centre(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar) {
         return; // text, undo and redo are off in crop mode
     }
     let text = st.tool == Tool::Text;
-    if ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, "Text actions").clicked() && !text {
+    let clicked =
+        ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, "Text actions").clicked();
+    if clicked && !text {
         st.tool = Tool::Text;
         tool_changed(st, Tool::Crop); // any change: clears the draft and shows the text summary
+    } else if clicked {
+        retry_failed_text(st);
     }
     ui::separator(ui);
     ui.add_enabled_ui(st.doc.can_undo(), |ui| {
@@ -1705,6 +1721,44 @@ mod tests {
         st.doc.undo();
         wait(&mut st);
         assert_eq!(done_for(&st), Some(None));
+    }
+
+    #[test]
+    fn clicking_text_again_retries_only_a_failed_run() {
+        let mut st = state();
+        st.tool = Tool::Text;
+        let wait = |st: &mut EditorState| {
+            for _ in 0..200 {
+                frame(st, vec![], false, false);
+                if st.ocr.worker.is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the worker never finished");
+        };
+        wait(&mut st);
+        retry_failed_text(&mut st);
+        assert!(st.ocr.done.is_some(), "a successful result stays");
+        st.ocr.done = Some((None, Err("failed".into())));
+        retry_failed_text(&mut st);
+        assert!(st.ocr.done.is_none(), "a failed result is cleared");
+        wait(&mut st);
+        assert!(
+            st.ocr.done.as_ref().is_some_and(|d| d.1.is_ok()),
+            "and runs again"
+        );
+    }
+
+    #[test]
+    fn auto_copy_keeps_the_text_summary_but_a_manual_copy_does_not() {
+        let mut st = state();
+        st.tool = Tool::Text;
+        st.ocr.done = Some((st.doc.crop(), Ok(vec![])));
+        st.note_copy(Ok(()), false, true);
+        assert_eq!(st.status, "No text found");
+        st.note_copy(Ok(()), false, false);
+        assert_eq!(st.status, "Copied");
     }
 
     #[test]
