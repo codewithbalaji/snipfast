@@ -5,6 +5,7 @@
 use super::CaptureError;
 use crate::shot::{self, PxRect, Shot, clamp_rect, stitch};
 use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::path::Path;
 use xcap::{Monitor, Window};
 
 #[link(name = "kernel32")]
@@ -15,6 +16,32 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     safe fn SetProcessDpiAwarenessContext(value: isize) -> i32; // DPI_AWARENESS_CONTEXT is pointer-sized
+    /// Plain values only; Windows checks the handle and fails for a window of another process.
+    safe fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+    /// Returns the id of the thread that made the window (0 for no such window) and writes its process id.
+    safe fn GetWindowThreadProcessId(hwnd: isize, process_id: &mut u32) -> u32;
+    /// Pointer arguments: called only from `hide_by_title`.
+    fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+}
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    /// Pointer and size: called only from `dwm_set_u32`.
+    fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+}
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// Fills the struct (its `size` field must be set first); not subject to the manifest's version lie.
+    safe fn RtlGetVersion(info: &mut OsVersionInfo) -> i32;
+}
+/// OSVERSIONINFOW.
+#[repr(C)]
+struct OsVersionInfo {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    csd: [u16; 128],
 }
 const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
@@ -22,10 +49,82 @@ const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 pub fn startup() {
     // Later LoadLibrary("x.dll") by bare name searches System32 only, never the exe's folder (planted DLLs).
     let _ = SetDefaultDllDirectories(0x800); // LOAD_LIBRARY_SEARCH_SYSTEM32
-    // Never widen to LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000): it adds the exe's folder; ocr.rs guards windows-core's
+    // Never widen to LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000): it adds the exe's folder; ocr.rs and winrec.rs guard windows-core's
     // reg-free fallback, which already uses it.
     // Physical px for xcap by contract, not only by its current internals; winit's later call then fails harmlessly.
     let _ = SetProcessDpiAwarenessContext(-4); // PER_MONITOR_AWARE_V2
+}
+
+/// First of `names` present in `dir`. Only NotFound means absent: any other error (access denied, ...) fails
+/// closed. symlink_metadata: broken links count too; names are case-insensitive on Windows.
+pub fn planted(dir: &Path, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|n| {
+        !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// One DWM window attribute that is a 32-bit value. The result is ignored: an attribute this Windows lacks fails.
+fn dwm_set_u32(hwnd: isize, attribute: u32, value: u32) {
+    // SAFETY: `&value` points to a live u32 for the whole call and the size passed is that of a u32; DWM checks the
+    // window handle and the attribute number itself and returns an error code for either being wrong.
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, size_of::<u32>() as u32) };
+}
+
+/// The Windows build number (19041 is version 2004), 0 if it cannot be read.
+fn build_number() -> u32 {
+    let mut v = OsVersionInfo {
+        size: size_of::<OsVersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        csd: [0; 128],
+    };
+    if RtlGetVersion(&mut v) == 0 {
+        v.build
+    } else {
+        0
+    }
+}
+
+/// Keep one of our own windows out of screen captures with WDA_EXCLUDEFROMCAPTURE, and take away what Windows 11 draws
+/// around a window that leaks into a capture: the drop shadow, the rounded corners and the 1 px border colour. The
+/// exclusion is only set from Windows 10 version 2004 (build 19041): before that the value is not known and Microsoft
+/// documents it as acting like WDA_MONITOR (the window black in captures; not verified), so older builds are left
+/// alone. The DWM attributes fail harmlessly on a Windows that lacks them. True once done.
+fn hide_hwnd(hwnd: isize) -> bool {
+    dwm_set_u32(hwnd, 2, 1); // DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED (1; ENABLED is 2)
+    dwm_set_u32(hwnd, 33, 1); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND (1)
+    dwm_set_u32(hwnd, 34, 0xFFFF_FFFE); // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE
+    if build_number() >= 19041 {
+        let _ = SetWindowDisplayAffinity(hwnd, 0x11); // WDA_EXCLUDEFROMCAPTURE
+    }
+    true
+}
+
+/// The window of the frame (eframe's root window, which is the recording bar) is kept out of screen captures.
+pub fn hide_frame(frame: &impl winit::raw_window_handle::HasWindowHandle) -> bool {
+    use winit::raw_window_handle::RawWindowHandle;
+    match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => hide_hwnd(h.hwnd.get()),
+        _ => false,
+    }
+}
+
+/// An immediate viewport has no handle we can reach, so its window is found by its exact title. The caller puts this
+/// process's id in the title, and the window must belong to this process (another SnipFast could have a window with
+/// the same title): anything else counts as not found. False while the window does not exist yet.
+pub fn hide_by_title(title: &str) -> bool {
+    let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a null class means any class; `wide` is NUL-terminated and lives past the call; FindWindowW returns 0 when
+    // there is no such window. The handle is only passed on to calls that take it by value and check it (Windows
+    // returns an error for a handle that is not a window).
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    let mut owner = 0;
+    hwnd != 0
+        && GetWindowThreadProcessId(hwnd, &mut owner) != 0
+        && owner == std::process::id()
+        && hide_hwnd(hwnd)
 }
 
 /// std may already map INVALID_HANDLE_VALUE to null (not verified), so both count as no handle.
@@ -90,6 +189,11 @@ pub fn capture() -> Result<Shot, CaptureError> {
         monitors: mons,
         logical: None,
         windows,
+        // The stitch's origin is a monitor corner of the desktop, always in i32 range.
+        origin: (
+            i32::try_from(origin.0).unwrap_or(0),
+            i32::try_from(origin.1).unwrap_or(0),
+        ),
     })
 }
 
@@ -109,4 +213,29 @@ fn window_rects(origin: (i64, i64), img: (u32, u32)) -> Vec<PxRect> {
             clamp_rect(x, y, w.width().ok()?.into(), w.height().ok()?.into(), img)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planted_dll_found() {
+        let dir = std::env::temp_dir().join(format!("snipfast-planted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["Windows.Media.dll", "Windows.dll"];
+        assert_eq!(planted(&dir, &names), None);
+        let f = dir.join("windows.media.dll"); // lower case: NTFS is case-insensitive
+        std::fs::write(&f, b"").unwrap();
+        let found = planted(&dir, &names);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some("Windows.Media.dll"));
+    }
+
+    #[test]
+    fn planted_check_treats_only_not_found_as_absent() {
+        // A folder that does not exist: NotFound for every name, so none is "planted".
+        let missing = std::env::temp_dir().join(format!("snipfast-none-{}", std::process::id()));
+        assert_eq!(planted(&missing, &["Windows.dll"]), None);
+    }
 }

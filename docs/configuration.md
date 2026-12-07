@@ -35,13 +35,13 @@ clipboard_linger_max_mins = 0
 # joined with "+". A letter or digit needs a modifier. "" = no hotkey. On Wayland it is only a suggestion.
 # Default Super+Shift+S on Linux, Ctrl+Shift+Print on Windows.
 hotkey = "Super+Shift+S"
-# Daemon only. The mode of snips the daemon starts: rect, window, free, full or video (Linux).
+# Daemon only. The mode of snips the daemon starts: rect, window, free, full or video.
 # window on Wayland needs clipboard_history = true (otherwise the hotkey opens Rectangle).
 default_mode = "rect"
 # Settings > Theme. system (follows the desktop), light or dark. SNIPFAST_THEME=light|dark still wins.
 theme = "system"
-# Linux: draw the mouse cursor into recordings. false needs a desktop that can leave it out; otherwise the
-# recording is refused before the picker opens (X11: always possible).
+# Draw the mouse cursor into recordings. Linux: false needs a desktop that can leave it out; otherwise the recording
+# is refused before the picker opens (X11: always possible). Windows: false needs Windows 10 version 2004 or later.
 record_cursor = true
 ```
 

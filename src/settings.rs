@@ -19,7 +19,6 @@ enum Section {
     Appearance,
     Snipping,
     Privacy,
-    #[cfg(target_os = "linux")]
     Video,
 }
 
@@ -247,7 +246,6 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
             }
         });
     }
-    #[cfg(target_os = "linux")]
     ui.add_enabled_ui(st.banner.is_none(), |ui| {
         header(ui, p, "VIDEO");
         let mut v = cur.record_cursor;
@@ -283,10 +281,6 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config
                 Mode::Video,
             ] {
                 if m == Mode::Window && !crate::window_allowed(cur) {
-                    continue;
-                }
-                // shortcut: no recording on Windows yet; delete this line when it lands
-                if m == Mode::Video && !cfg!(target_os = "linux") {
                     continue;
                 }
                 let mut r = ui::menu_item(ui, None, mode_label(m), shown == m);

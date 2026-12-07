@@ -408,10 +408,9 @@ pub fn ui(st: &mut OverlayState, ui: &mut egui::Ui, shot: &Shot, i: usize) -> Ov
                 ui::pill(ui, |ui| {
                     let video = st.mode == Mode::Video;
                     let mut sel = usize::from(video);
-                    let video_ok = cfg!(target_os = "linux");
                     if ui::segmented(
                         ui,
-                        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", video_ok)],
+                        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", true)],
                         &mut sel,
                     ) {
                         switch = Some(if sel == 1 { Mode::Video } else { Mode::Rect });

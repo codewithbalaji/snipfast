@@ -495,7 +495,6 @@ mod linux {
 mod win {
     use super::*;
     use image::imageops;
-    use std::path::Path;
     use std::sync::{Mutex, OnceLock, TryLockError};
     use std::time::Duration;
     use windows::Foundation::Rect;
@@ -520,14 +519,6 @@ mod win {
         format!("Text detection failed (Windows OCR {:#010x})", e.code().0)
     }
 
-    /// First of PLANTED present in `dir`. Only NotFound means absent: any other error (access denied, ...) fails
-    /// closed. symlink_metadata: broken links count too; names are case-insensitive on Windows.
-    fn planted(dir: &Path) -> Option<&'static str> {
-        PLANTED.into_iter().find(|n| {
-            !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        })
-    }
-
     /// Only a working engine is kept: a language added later is picked up by the next run.
     pub(super) fn engine() -> Result<&'static OcrEngine, String> {
         static ENGINE: OnceLock<OcrEngine> = OnceLock::new();
@@ -538,7 +529,10 @@ mod win {
         // shortcut: TOCTOU against a file planted after the check; a registry pre-check needs unsafe or a new crate.
         let exe = std::env::current_exe()
             .map_err(|_| "Text detection failed (program folder)".to_string())?;
-        if let Some(n) = exe.parent().and_then(planted) {
+        if let Some(n) = exe
+            .parent()
+            .and_then(|d| crate::platform::planted(d, &PLANTED))
+        {
             return Err(format!(
                 "Text detection is off: remove {n} from the SnipFast folder"
             ));
@@ -677,26 +671,6 @@ mod win {
             // no panic on NaN or huge values (saturating casts)
             assert!(bounds(&[rect(f32::NAN, f32::NAN, f32::NAN, f32::NAN)]).is_some());
             assert!(bounds(&[rect(1e30, -1e30, 1e30, 1e30)]).is_some());
-        }
-
-        #[test]
-        fn planted_dll_found() {
-            let dir = std::env::temp_dir().join(format!("snipfast-planted-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            assert_eq!(planted(&dir), None);
-            let f = dir.join("windows.media.dll"); // lower case: NTFS is case-insensitive
-            std::fs::write(&f, b"").unwrap();
-            let found = planted(&dir);
-            std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(found, Some("Windows.Media.dll"));
-        }
-
-        #[test]
-        fn planted_check_treats_only_not_found_as_absent() {
-            // A folder that does not exist: NotFound for every name, so none is "planted".
-            let missing =
-                std::env::temp_dir().join(format!("snipfast-none-{}", std::process::id()));
-            assert_eq!(planted(&missing), None);
         }
 
         #[test]

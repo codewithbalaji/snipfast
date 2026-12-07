@@ -11,6 +11,9 @@ pub struct Shot {
     pub logical: Option<Vec<[i32; 2]>>,
     /// Pickable windows in image px, front-most first. None = this platform cannot list windows (Wayland).
     pub windows: Option<Vec<PxRect>>,
+    /// Desktop position of the image's top-left corner (the stitch's origin on Windows, where a monitor can lie left of
+    /// or above the primary). (0, 0) on Linux. A recording needs it to find the monitor and place its windows.
+    pub origin: (i32, i32),
 }
 
 /// Largest texture side we ever upload. egui_glow panics above GL_MAX_TEXTURE_SIZE (driver value, 8192 on older
@@ -293,6 +296,7 @@ mod tests {
             monitors: vec![MonRect { x: 0, y: 0, w, h }],
             logical: None,
             windows: None,
+            origin: (0, 0),
         }
     }
 

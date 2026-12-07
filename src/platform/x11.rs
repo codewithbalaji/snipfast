@@ -62,6 +62,7 @@ pub fn capture() -> Result<Shot, CaptureError> {
         monitors,
         logical: None,
         windows,
+        origin: (0, 0),
     })
 }
 

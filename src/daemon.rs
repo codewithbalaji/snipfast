@@ -50,7 +50,6 @@ const NEW: Action = Action::Snip(None, 0);
 const TRAY_MODES: [Mode; 2] = [Mode::Rect, Mode::Free];
 /// The only delays a tray item can start (seconds, each at most 30); never read from config.
 const TRAY_DELAYS: [u32; 3] = [3, 5, 10];
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // Windows shows Record greyed; enable it with recording
 const RECORD: Action = Action::Snip(Some(Mode::Video), 0);
 
 /// The tray menu as lines (submenu items indented, separators as `--`), checked by a test on each platform.
