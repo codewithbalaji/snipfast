@@ -808,7 +808,6 @@ fn skip_to(ui: &mut egui::Ui, x: f32) {
     }
 }
 
-/// Another tool was picked: leave any stroke, crop draft and so on behind.
 /// Clicking the active Text tool after a failed run (no OCR language, a planted DLL) runs it again; a successful
 /// result stays (one run per crop).
 fn retry_failed_text(st: &mut EditorState) {
@@ -817,6 +816,7 @@ fn retry_failed_text(st: &mut EditorState) {
     }
 }
 
+/// Another tool was picked: leave any stroke, crop draft and so on behind.
 fn tool_changed(st: &mut EditorState, before: Tool) {
     if st.tool != before {
         st.draft = None;
