@@ -48,6 +48,13 @@ pub fn tray_icons() -> Vec<ksni::Icon> {
         .collect()
 }
 
+/// The Windows tray icon (RGBA): the 32 px PNG, scaled by the shell.
+/// shortcut: one 32 px icon scaled by the shell; ship per-DPI sizes if blurry.
+#[cfg(windows)]
+pub fn tray_icon_rgba() -> image::RgbaImage {
+    decode(include_bytes!("../assets/brand/snipfast-32.png")).expect("embedded icon is a valid PNG")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +67,14 @@ mod tests {
         assert_eq!(i.rgba[3], 0, "tile corner is transparent");
         let mid = (128 * 256 + 128) * 4;
         assert_eq!(i.rgba[mid + 3], 255, "centre is opaque");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_icon_is_32_rgba() {
+        let i = tray_icon_rgba();
+        assert_eq!((i.width(), i.height()), (32, 32));
+        assert_eq!(i.as_raw().len(), 32 * 32 * 4);
     }
 
     #[cfg(target_os = "linux")]
