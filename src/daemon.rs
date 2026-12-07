@@ -1,6 +1,7 @@
 //! `snipfast --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
-//! start. A trigger starts `snipfast --capture --mode <default_mode>` as a separate process, so a dead daemon never takes a
-//! running SnipFast down with it. One instance only (lock file, S14).
+//! start. A trigger starts SnipFast's own binary as a separate process with fixed args from `action_args` (a snip, a
+//! recording picker, the main window or `--settings`), so a dead daemon never takes a running SnipFast down with it.
+//! One instance only (lock file, S14).
 use crate::app::Spawn;
 use crate::{APP_ID, EXIT_DONE, EXIT_UI, Mode, config};
 use std::ffi::OsString;
@@ -388,14 +389,11 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
 }
 
 /// The activation token of the tray event being handled, or None. Read only inside a ksni callback (it is meaningless
-/// elsewhere); the host may deliver it a moment after the event, so one retry after 1 ms and no loop. Checked by
+/// elsewhere), once and with no retry: ksni drives its callbacks and its D-Bus input from one thread, so sleeping here
+/// would block the very delivery being waited for (a late token goes to ksni's next event instead). Checked by
 /// `valid_token`, never printed or stored. Not verified: whether GNOME's AppIndicator sends one.
 fn tray_token() -> Option<String> {
-    let t = ksni::current_xdg_activation_token().or_else(|| {
-        std::thread::sleep(Duration::from_millis(1));
-        ksni::current_xdg_activation_token()
-    });
-    t.as_deref().and_then(valid_token)
+    ksni::current_xdg_activation_token().and_then(|t| valid_token(&t))
 }
 
 /// Tray icon: snips, a delayed snip, Record screen, the main window, Settings and Quit. It only sends a typed `Action`
@@ -652,7 +650,7 @@ fn run_loop(
                 }
                 if counts.1.load(SeqCst) >= MAX_LIVE && win {
                     eprintln!(
-                        "snipfast: {MAX_LIVE} SnipFast windows are already open; not opening another"
+                        "snipfast: {MAX_LIVE} SnipFast windows opened from the tray are still open; not opening another"
                     );
                     continue;
                 }
@@ -1138,6 +1136,15 @@ mod tests {
             }))
         );
         assert_eq!(parse(Action::Settings, Mode::Full), Ok(Cmd::Settings));
+    }
+
+    #[test]
+    fn explicit_actions_never_read_the_default_mode() {
+        let mut explicit = vec![Action::Home, Action::Settings, RECORD];
+        explicit.extend(TRAY_MODES.map(|m| Action::Snip(Some(m), 0)));
+        for a in explicit {
+            action_args(a, || panic!("config read"));
+        }
     }
 
     #[test]
