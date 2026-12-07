@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/codewithbalaji/snipfast"
 homepage = "https://snipfast.bkads.in/"
 readme = "README.md"
-keywords = ["screenshot", "snipping-tool", "wayland", "ocr", "screen-recorder"]
+keywords = ["screenshot", "snipping-tool", "ocr", "screen-recorder", "cross-platform"]
 categories = ["multimedia::images", "multimedia::video"]
 publish = false
 
