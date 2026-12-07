@@ -34,7 +34,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 | **Capture** | Snip a rectangle, a window, a freeform shape or the whole desktop, with an optional delay of 0 to 30 s to catch a menu. The overlay covers every monitor. |
 | **Annotate** | Pen, highlighter, eraser, shapes (rectangle, ellipse, line, arrow), crop, undo and redo. Copy or save (PNG or JPG) the annotated picture. |
 | **Copy text (OCR)** | The Text tool finds the lines of text in a snip. Copy all of it, or click a line to copy just that one. Uses the system `tesseract`, English only. |
-| **Record your screen** | Record an area or a screen to an H.264 MP4 with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (off by default; not yet checked on real sound hardware). |
+| **Record your screen** | Record an area or a screen to an H.264 MP4 with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (off by default; on Windows checked by hand on Windows 11, build 26300). |
 | **Tray and hotkey** | `snipfast --daemon` keeps a tray icon and a global hotkey (Super+Shift+S by default, Ctrl+Shift+Print on Windows) running. |
 | **Wayland and X11** | Uses the desktop portals on Wayland (tested on GNOME) and RandR on X11. |
 | **Light and dark** | Follows the system theme. |
@@ -100,7 +100,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, copy and save. Text recognition is coming soon; video recording works; sound is new and not yet tried with real sound hardware (see [Recording](docs/recording.md#windows)). Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
+- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, copy and save. Text recognition is coming soon; video recording works, with microphone and system sound (checked by hand on Windows 11, build 26300) (see [Recording](docs/recording.md#windows)). Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
 - **The recording bar is new.** Its behaviour on GNOME (staying above other windows, XWayland) and recording sound from a real microphone or system output were not checked by the developer yet; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only.**
