@@ -3,7 +3,7 @@
 //! Media Foundation buffer) and a Media Foundation Sink Writer encodes H.264 into a fragmented MP4. One worker thread
 //! per recording; `Recorder` is the handle the bar holds. This is the same seam as the Linux recorder in record.rs.
 //!
-//! All `unsafe` of the recorder is in this file (nine blocks, each with a SAFETY comment). Rules the code relies on:
+//! All `unsafe` of the recorder is in this file (ten blocks, each with a SAFETY comment). Rules the code relies on:
 //! - Every Media Foundation or Direct3D call takes `&Loaded`. Those DLLs are delay-loaded (build.rs), so a call made
 //!   before `load()` would raise an SEH exception on Windows N (no Media Feature Pack) and end the process.
 //! - The only WinRT class used is `Windows.Graphics.Capture` (guarded by `PLANTED`). No ApiInformation, no other
@@ -16,7 +16,7 @@ use crate::shot::{MonRect, PxRect};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
@@ -54,6 +54,7 @@ use windows::Win32::Media::MediaFoundation::{
 };
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -190,8 +191,34 @@ fn output(path: &Path, appended: bool) -> R<MF_FILE_OPENMODE> {
     }
 }
 
-fn ticks(d: Duration) -> i64 {
-    i64::try_from(d.as_nanos() / 100).unwrap_or(i64::MAX)
+/// `count` ticks of a `freq` Hz counter in 100 ns units. i128: an i64 product overflows after about 10 days at 10 MHz.
+fn hns(count: i64, freq: i64) -> i64 {
+    i64::try_from(i128::from(count) * 10_000_000 / i128::from(freq.max(1))).unwrap_or(i64::MAX)
+}
+
+/// The one clock of a recording: QueryPerformanceCounter in 100 ns units, the clock Windows audio stamps its packets
+/// with (the QPC position GetBuffer returns, same formula). 0 if Windows refuses (it never does on Windows XP or later).
+fn qpc() -> i64 {
+    static FREQ: OnceLock<i64> = OnceLock::new();
+    // SAFETY: both calls get a pointer to a local `i64` that outlives the call; their results are not needed (a failure
+    // leaves the local 0, which `hns` turns into 0, and `freq.max(1)` keeps the division safe).
+    unsafe {
+        let freq = *FREQ.get_or_init(|| {
+            let mut f = 0i64;
+            let _ = QueryPerformanceFrequency(&mut f);
+            f
+        });
+        let mut c = 0i64;
+        let _ = QueryPerformanceCounter(&mut c);
+        hns(c, freq)
+    }
+}
+
+/// The write time of a new frame that was captured at `shot` (all 100 ns since the first frame): inside
+/// `[last + 1, now]`, so the times strictly rise and never lie in the future. (`min` after `max`: no panic if the
+/// clock ran back and `now < last + 1`.)
+fn stamp(shot: i64, last: Option<i64>, now: i64) -> i64 {
+    shot.max(last.map_or(0, |l| l.saturating_add(1))).min(now)
 }
 
 fn pack(a: u32, b: u32) -> u64 {
@@ -652,8 +679,9 @@ impl Session {
     /// The first error is the result; the rest of the shutdown still runs.
     fn record(self, stop: &Receiver<()>, frames: &AtomicU64) -> R<()> {
         let (w, h) = self.size;
-        let (mut t0, mut last): (Option<Instant>, Option<i64>) = (None, None);
-        let mut dirty = false;
+        // t0 is the QPC time of the first written frame's capture; last is the time the last frame was written at.
+        let (mut t0, mut last): (Option<i64>, Option<i64>) = (None, None);
+        let (mut dirty, mut shot) = (false, 0i64);
         let mut res: R<()> = Ok(());
         let put = |t: i64| {
             write(
@@ -674,6 +702,7 @@ impl Session {
             match self.pool.TryGetNextFrame() {
                 Ok(frame) => {
                     got = true;
+                    shot = qpc();
                     match frame.ContentSize() {
                         // The monitor changed size or rotated: the recording ends by itself and is saved.
                         Ok(s) if s != self.mon => break,
@@ -698,14 +727,21 @@ impl Session {
                     break;
                 }
             }
-            let now = t0.map_or(0, |t| ticks(t.elapsed()));
+            let q = qpc();
+            let now = t0.map_or(0, |t| q - t);
             if due(now, last, dirty) {
-                if let Err(e) = put(now) {
+                // A new frame is stamped with when it arrived; a repeat of the old one with the clock.
+                let t = match (t0, dirty) {
+                    (None, _) => 0,
+                    (Some(t0), true) => stamp(shot - t0, last, now),
+                    (Some(_), false) => now,
+                };
+                if let Err(e) = put(t) {
                     res = Err(e);
                     break;
                 }
-                t0.get_or_insert_with(Instant::now);
-                (last, dirty) = (Some(now), false);
+                t0.get_or_insert(if dirty { shot } else { q });
+                (last, dirty) = (Some(t), false);
                 frames.fetch_add(1, Relaxed);
             } else if !got {
                 thread::sleep(POLL);
@@ -715,7 +751,7 @@ impl Session {
         if res.is_ok()
             && let (Some(t), Some(l)) = (t0, last)
         {
-            let now = ticks(t.elapsed());
+            let now = qpc() - t;
             if now.saturating_sub(l) >= MIN_GAP {
                 res = put(now);
             }
@@ -890,6 +926,28 @@ mod tests {
         assert!(!due(9_999_999, Some(0), false) && due(10_000_000, Some(0), false));
         // The clock never runs backwards, but if it did nothing is written.
         assert!(!due(5, Some(1_000_000), true) && !due(5, Some(1_000_000), false));
+    }
+
+    #[test]
+    fn hns_rules() {
+        assert_eq!(hns(10_000_000, 10_000_000), 10_000_000);
+        assert_eq!(hns(3_000_000, 3_000_000), 10_000_000);
+        assert_eq!(hns(10i64.pow(15), 10_000_000), 10i64.pow(15));
+        assert_eq!(hns(5, 0), 50_000_000, "freq 0 does not panic");
+        assert_eq!(hns(i64::MAX, 1), i64::MAX, "saturates");
+    }
+
+    #[test]
+    fn stamp_rules() {
+        assert_eq!(stamp(500, Some(100), 900), 500, "inside");
+        assert_eq!(stamp(50, Some(100), 900), 101, "not before the last frame");
+        assert_eq!(stamp(5_000, Some(100), 900), 900, "not after now");
+        assert_eq!(stamp(-5, None, 900), 0, "the first frame");
+        assert_eq!(
+            stamp(500, Some(100), 50),
+            50,
+            "the clock ran back: no panic"
+        );
     }
 
     #[test]
