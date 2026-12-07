@@ -1066,10 +1066,6 @@ fn job_for(
 
 /// The save dialog's title says what the file will hold, because the dialog opens after the sound choice.
 fn dialog_title(a: Audio) -> String {
-    // shortcut: no sound on Windows until 4b, so the title does not mention it
-    if cfg!(windows) {
-        return "Save recording".into();
-    }
     let s = |on: bool| if on { "ON" } else { "OFF" };
     format!(
         "Save recording (microphone {}, system sound {})",
@@ -1200,28 +1196,25 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 .clicked();
                 let dim = ui::pal(ui.visuals()).text_dim;
                 ui.label(egui::RichText::new(hint).size(12.0).color(dim));
-                // shortcut: no sound on Windows until 4b
-                if cfg!(target_os = "linux") {
-                    ui::separator(ui);
-                    recbar::toggle(
-                        ui,
-                        &mut audio.mic,
-                        recbar::MIC,
-                        (
-                            "Microphone is on (click to turn off)",
-                            "Microphone is off (click to record it)",
-                        ),
-                    );
-                    recbar::toggle(
-                        ui,
-                        &mut audio.sys,
-                        recbar::SPEAKER,
-                        (
-                            "System sound is on (click to turn off)",
-                            "System sound is off (click to record it)",
-                        ),
-                    );
-                }
+                ui::separator(ui);
+                recbar::toggle(
+                    ui,
+                    &mut audio.mic,
+                    recbar::MIC,
+                    (
+                        "Microphone is on (click to turn off)",
+                        "Microphone is off (click to record it)",
+                    ),
+                );
+                recbar::toggle(
+                    ui,
+                    &mut audio.sys,
+                    recbar::SPEAKER,
+                    (
+                        "System sound is on (click to turn off)",
+                        "System sound is off (click to record it)",
+                    ),
+                );
                 ui::separator(ui);
                 cancel = ui::icon_button(ui, ui::DISMISS, "Cancel (Esc)").clicked();
             });
@@ -1345,9 +1338,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                             .horizontal(|ui| {
                                 recbar::dot(ui, blink);
                                 recbar::time(ui, &t);
-                                if cfg!(target_os = "linux") {
-                                    recbar::audio_icons(ui, a, true);
-                                }
+                                recbar::audio_icons(ui, a, true);
                             })
                             .response;
                         let r = ui
@@ -1380,9 +1371,7 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                         });
                         recbar::dot(ui, blink);
                         recbar::time(ui, &t);
-                        if cfg!(target_os = "linux") {
-                            recbar::audio_icons(ui, a, false); // shortcut: no sound on Windows until 4b
-                        }
+                        recbar::audio_icons(ui, a, false);
                         ui::separator(ui);
                         toggle = ui::icon_button(ui, ui::CHEVRON, "Make the bar small").clicked();
                     }
@@ -2151,13 +2140,6 @@ mod tests {
         assert!(matches!(step, Step::Armed) && probe.is_none());
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn save_dialog_title_has_no_sound_on_windows() {
-        assert_eq!(dialog_title(Audio::default()), "Save recording");
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn save_dialog_title_states_the_sound_choice() {
         assert_eq!(

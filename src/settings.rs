@@ -252,14 +252,11 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
         if ui::switch(ui, &mut v, "Show the mouse cursor").changed() {
             out = apply(st, Section::Video, |c| c.record_cursor = v);
         }
-        // shortcut: no sound on Windows until 4b
-        if cfg!(target_os = "linux") {
-            caption(
-                ui,
-                p,
-                "Microphone and system sound are chosen on the bar each time.",
-            );
-        }
+        caption(
+            ui,
+            p,
+            "Microphone and system sound are chosen on the bar each time.",
+        );
         inline_error(ui, st, Section::Video);
     });
     out
