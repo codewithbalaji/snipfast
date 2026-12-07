@@ -16,6 +16,15 @@ unsafe extern "system" {
 #[link(name = "user32")]
 unsafe extern "system" {
     safe fn SetProcessDpiAwarenessContext(value: isize) -> i32; // DPI_AWARENESS_CONTEXT is pointer-sized
+    /// Plain values only; Windows checks the handle and fails for a window of another process.
+    safe fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+    /// Pointer arguments: called only from `hide_by_title`.
+    fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+}
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    /// `value` is a reference, so always valid; DWM checks `size` against the attribute and fails on a mismatch.
+    safe fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: &u32, size: u32) -> i32;
 }
 const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
@@ -33,6 +42,40 @@ pub fn planted(dir: &Path, names: &[&'static str]) -> Option<&'static str> {
     names.iter().copied().find(|n| {
         !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     })
+}
+
+/// Keep one of our own windows out of screen captures (WDA_EXCLUDEFROMCAPTURE: Windows 10 version 2004 and later; on
+/// an older Windows the call fails and nothing changes) and take away what Windows 11 draws around a window that leaks
+/// into a capture: the drop shadow (non-client rendering off), the rounded corners and the 1 px border colour. The
+/// DWM calls fail harmlessly on a Windows that lacks them. True once the window was found.
+fn hide_hwnd(hwnd: isize) -> bool {
+    // DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED; DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
+    // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE.
+    for (attribute, value) in [(2, 2), (33, 1), (34, 0xFFFF_FFFE)] {
+        let _ = DwmSetWindowAttribute(hwnd, attribute, &value, 4);
+    }
+    let _ = SetWindowDisplayAffinity(hwnd, 0x11);
+    true
+}
+
+/// The window of the frame (eframe's root window, which is the recording bar) is kept out of screen captures.
+pub fn hide_frame(frame: &impl winit::raw_window_handle::HasWindowHandle) -> bool {
+    use winit::raw_window_handle::RawWindowHandle;
+    match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => hide_hwnd(h.hwnd.get()),
+        _ => false,
+    }
+}
+
+/// An immediate viewport has no handle we can reach, so its window is found by its exact title (the caller gives
+/// every such window one of its own). A window of another process with the same title is refused by Windows.
+/// False while the window does not exist yet.
+pub fn hide_by_title(title: &str) -> bool {
+    let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a null class means any class; `wide` is NUL-terminated and lives past the call; FindWindowW returns 0 when
+    // there is no such window, and the handle is only passed to the value-only calls above, which Windows validates.
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    hwnd != 0 && hide_hwnd(hwnd)
 }
 
 /// std may already map INVALID_HANDLE_VALUE to null (not verified), so both count as no handle.

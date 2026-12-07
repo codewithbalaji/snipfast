@@ -359,8 +359,14 @@ pub fn show_border(ctx: &Context, strips: &[PxRect], origin: (i32, i32)) {
             at(origin, s.x, s.y, ppp),
             vec2(s.w as f32 / ppp, s.h as f32 / ppp),
         );
+        // Windows finds the strip's window by this title (see below); Linux keeps the plain one.
+        let title = if cfg!(windows) {
+            format!("SnipFast border {i}")
+        } else {
+            "SnipFast".to_string()
+        };
         let vb = egui::ViewportBuilder::default()
-            .with_title("SnipFast")
+            .with_title(title.clone())
             .with_app_id(crate::APP_ID)
             .with_decorations(false)
             .with_resizable(false)
@@ -391,6 +397,17 @@ pub fn show_border(ctx: &Context, strips: &[PxRect], origin: (i32, i32)) {
             }
             if now_size.is_none_or(|z| (z - size).length() * ppp > 1.0) {
                 c.send_viewport_cmd(VC::InnerSize(size));
+            }
+            // Windows 11 draws a shadow and rounded outline around these thin windows, and they would show in the
+            // video at the edge of the area: keep them out of captures (once, when the window exists).
+            #[cfg(windows)]
+            {
+                let key = egui::Id::unique(("snip-border-hidden", i));
+                if !c.data(|d| d.get_temp::<bool>(key).unwrap_or(false))
+                    && crate::platform::hide_by_title(&title)
+                {
+                    c.data_mut(|d| d.insert_temp(key, true));
+                }
             }
             dashes(ui);
         });

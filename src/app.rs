@@ -383,6 +383,12 @@ impl eframe::App for App<'_> {
             // Free the desktop image and the overlay textures first (the bar needs neither).
             self.stage = Stage::Home(HomeState::new(args.mode, args.delay, Vec::new()));
             morph_to_bar(&ctx);
+            // An area recording keeps the bar out of the capture (its shadow and corners would leak into the edge of the
+            // video); a whole-screen recording shows the pill in the video on purpose, as on Linux.
+            #[cfg(windows)]
+            if !geo.full {
+                crate::platform::hide_frame(&*frame);
+            }
             let mut bar = crate::record::RecState::new(geo, self.cfg.record_cursor);
             bar.probe_cursor();
             self.stage = Stage::Record(Box::new(bar));
