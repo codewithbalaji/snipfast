@@ -6,7 +6,7 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Added
 
-- **Windows tray and hotkey:** `snipfast --daemon` now works on Windows: a tray icon with the same menu as on Linux and a global hotkey, Ctrl+Shift+Print by default (plain Print Screen and Win+Shift+S stay with Windows). Opening SnipFast starts it, only one runs per user, and autostart is a Startup shortcut (docs/daemon.md). Record screen is greyed. Not verified on a real machine yet; see docs/daemon.md.
+- **Windows tray and hotkey:** `snipfast --daemon` now works on Windows: a tray icon with the same menu as on Linux and a global hotkey, Ctrl+Shift+Print by default (plain Print Screen and Win+Shift+S stay with Windows). Opening SnipFast starts it, only one runs per user, and autostart is a Startup shortcut (docs/daemon.md). Record screen is greyed. Checked with the release exe on Windows 11; not verified: Explorer restart, autostart, other scales (docs/daemon.md).
 - **Windows (x64; Windows 10 version 1703 or later, or Windows 11), early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). Text recognition and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness (which is why Windows 10 needs version 1703 or later) and looks up DLLs by name in System32 only, never next to the exe (not verified on a real machine yet). Checked with the release exe on Windows 11 (build 26300) at 125% with one monitor; Windows 10, other scales and several monitors are not verified (docs/limitations.md).
 
 ### Fixed
