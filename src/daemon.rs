@@ -19,7 +19,6 @@ const QUIET: Duration = Duration::from_secs(1);
 const MAX_LIVE: usize = 3;
 
 /// What a trigger starts. Carries no token, so it may derive `Debug`. `Snip(None, _)` is the per-trigger default mode.
-#[allow(dead_code)] // TMP step 2
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// A snip in `Mode` (None = `default_mode`) after a delay in seconds (0 = none).
@@ -35,12 +34,9 @@ const NEW: Action = Action::Snip(None, 0);
 
 /// Explicit tray modes. Not Window (needs `window_ok` and its privacy note) and not Full (a no-click full-screen capture
 /// for any program on the bus, declined by the sentinel: docs/privacy.md). Video is only the Record screen item.
-#[allow(dead_code)] // TMP step 2
 const TRAY_MODES: [Mode; 2] = [Mode::Rect, Mode::Free];
 /// The only delays a tray item can start (seconds, each at most 30); never read from config.
-#[allow(dead_code)] // TMP step 2
 const TRAY_DELAYS: [u32; 3] = [3, 5, 10];
-#[allow(dead_code)] // TMP step 2
 const RECORD: Action = Action::Snip(Some(Mode::Video), 0);
 
 /// Args for the child of an action: fixed literals, `Mode::as_str()` of a constant or of the default mode, and a delay
@@ -391,9 +387,35 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
     Err("session bus connection lost".into()) // a portal restart does NOT end the stream
 }
 
-/// Tray icon with "New snip" and "Quit". ksni has no activation-token support, so tray snips start without a token.
+/// The activation token of the tray event being handled, or None. Read only inside a ksni callback (it is meaningless
+/// elsewhere); the host may deliver it a moment after the event, so one retry after 1 ms and no loop. Checked by
+/// `valid_token`, never printed or stored. Not verified: whether GNOME's AppIndicator sends one.
+fn tray_token() -> Option<String> {
+    let t = ksni::current_xdg_activation_token().or_else(|| {
+        std::thread::sleep(Duration::from_millis(1));
+        ksni::current_xdg_activation_token()
+    });
+    t.as_deref().and_then(valid_token)
+}
+
+/// Tray icon: snips, a delayed snip, Record screen, the main window, Settings and Quit. It only sends a typed `Action`
+/// (plus the activation token) to `run_loop`: it never reads the config or writes anything (S-TRAY).
 struct SnipFastTray {
     tx: mpsc::Sender<Msg>,
+}
+
+impl SnipFastTray {
+    fn send(&self, a: Action) {
+        let _ = self.tx.send(Msg::Start(a, tray_token()));
+    }
+    fn item(label: impl Into<String>, a: Action) -> ksni::MenuItem<Self> {
+        ksni::menu::StandardItem {
+            label: label.into(),
+            activate: Box::new(move |t: &mut Self| t.send(a)),
+            ..Default::default()
+        }
+        .into()
+    }
 }
 
 impl ksni::Tray for SnipFastTray {
@@ -406,27 +428,47 @@ impl ksni::Tray for SnipFastTray {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         crate::brand::tray_icons()
     }
+    /// Left click (where the host calls it; some hosts open the menu instead, whose first item is New snip).
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.send(Msg::Start(NEW, None));
+        self.send(NEW);
     }
     /// Also called at start when no watcher exists yet (`assume_sni_available`). Fixed text; true = keep re-registering.
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
         eprintln!("snipfast: no tray host yet; the icon appears when one starts");
         true
     }
+    /// Every item here can be clicked over D-Bus at any time, by any program that can reach the tray; `enabled` and
+    /// `visible` are not guards and must never gate an action. Every item is safe to fire without the menu shown.
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-        vec![
-            StandardItem {
-                label: "New snip".into(),
-                activate: Box::new(|t: &mut Self| {
-                    let _ = t.tx.send(Msg::Start(NEW, None));
-                }),
+        use crate::home::{delay_label, mode_label};
+        let sub = |label: &str, items| {
+            ksni::menu::SubMenu {
+                label: label.into(),
+                submenu: items,
                 ..Default::default()
             }
-            .into(),
+            .into()
+        };
+        vec![
+            Self::item("New snip", NEW),
+            sub(
+                "Snip",
+                TRAY_MODES
+                    .map(|m| Self::item(mode_label(m), Action::Snip(Some(m), 0)))
+                    .into(),
+            ),
+            sub(
+                "Delayed snip",
+                TRAY_DELAYS
+                    .map(|d| Self::item(delay_label(d), Action::Snip(None, d)))
+                    .into(),
+            ),
+            Self::item("Record screen", RECORD),
             ksni::MenuItem::Separator,
-            StandardItem {
+            Self::item("Open SnipFast", Action::Home),
+            Self::item("Settings\u{2026}", Action::Settings),
+            ksni::MenuItem::Separator,
+            ksni::menu::StandardItem {
                 label: "Quit".into(),
                 activate: Box::new(|t: &mut Self| {
                     let _ = t.tx.send(Msg::Quit);
@@ -1163,5 +1205,51 @@ mod tests {
     fn tray_modes_exclude_window_and_full() {
         assert_eq!(TRAY_MODES, [Mode::Rect, Mode::Free]);
         assert!(!TRAY_MODES.contains(&Mode::Window) && !TRAY_MODES.contains(&Mode::Full));
+    }
+
+    /// The menu as `label` lines, submenu items indented, separators as `--`.
+    fn menu_lines() -> Vec<String> {
+        use ksni::{Tray, menu::MenuItem};
+        let (tx, _rx) = mpsc::channel();
+        let mut out = Vec::new();
+        for i in (SnipFastTray { tx }).menu() {
+            match i {
+                MenuItem::Standard(s) => out.push(s.label),
+                MenuItem::SubMenu(m) => {
+                    out.push(format!("{} >", m.label));
+                    for j in m.submenu {
+                        if let MenuItem::Standard(s) = j {
+                            out.push(format!("    {}", s.label));
+                        }
+                    }
+                }
+                MenuItem::Separator => out.push("--".into()),
+                _ => out.push("?".into()),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tray_menu_entries() {
+        assert_eq!(
+            menu_lines(),
+            [
+                "New snip",
+                "Snip >",
+                "    Rectangle",
+                "    Freeform",
+                "Delayed snip >",
+                "    3 seconds",
+                "    5 seconds",
+                "    10 seconds",
+                "Record screen",
+                "--",
+                "Open SnipFast",
+                "Settings\u{2026}",
+                "--",
+                "Quit",
+            ]
+        );
     }
 }
