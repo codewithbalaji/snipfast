@@ -42,12 +42,15 @@ use windows::Win32::Media::MediaFoundation::{
     IMFByteStream, IMFSinkWriter, MF_ACCESSMODE_WRITE, MF_E_TOPO_CODEC_NOT_FOUND, MF_FILE_OPENMODE,
     MF_FILEFLAGS_NONE, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_OPENMODE_FAIL_IF_EXIST, MF_OPENMODE_RESET_IF_EXIST,
+    MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
+    MF_MT_YUV_MATRIX, MF_OPENMODE_FAIL_IF_EXIST, MF_OPENMODE_RESET_IF_EXIST,
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION, MFCopyImage,
     MFCreateAttributes, MFCreateFile, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-    MFCreateSinkWriterFromURL, MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup,
-    MFTranscodeContainerType_FMPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
+    MFCreateSinkWriterFromURL, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE,
+    MFShutdown, MFStartup, MFTranscodeContainerType_FMPEG4, MFVideoFormat_H264,
+    MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
+    MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_709, MFVideoTransferMatrix_BT601,
+    MFVideoTransferMatrix_BT709, eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -147,6 +150,13 @@ fn bitrate(w: u32, h: u32) -> u32 {
     u32::try_from(u64::from(w) * u64::from(h) * 3)
         .unwrap_or(u32::MAX)
         .max(1_000_000)
+}
+
+/// Media Foundation's colour converter (RGB to YUV, inside the sink writer) uses BT.709 for frames 720 px high or more
+/// and BT.601 below that, whatever the output type says (measured on one PC with ffmpeg, 14 sizes). The tags must
+/// match, or players decode the colours a little off (about 10 % at 1080p).
+fn is_hd(h: u32) -> bool {
+    h >= 720
 }
 
 /// Both sides at least `MIN_SIDE`: smaller areas make the encoder fail (not verified on other GPUs).
@@ -391,6 +401,16 @@ fn build(
         out.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
         out.SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))?;
         out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+        // Colour tags that match what the converter produced (see `is_hd`); limited range, BT.709 transfer curve.
+        let (primaries, matrix) = if is_hd(h) {
+            (MFVideoPrimaries_BT709.0, MFVideoTransferMatrix_BT709.0)
+        } else {
+            (MFVideoPrimaries_SMPTE170M.0, MFVideoTransferMatrix_BT601.0)
+        };
+        out.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries as u32)?;
+        out.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        out.SetUINT32(&MF_MT_YUV_MATRIX, matrix as u32)?;
+        out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         let stream = writer.AddStream(&out)?;
 
         let input = MFCreateMediaType()?;
@@ -876,6 +896,11 @@ mod tests {
         assert_eq!(bitrate(640, 360), 1_000_000);
         assert_eq!(bitrate(1920, 1080), 6_220_800);
         assert_eq!(bitrate(4096, 2304), 28_311_552);
+    }
+
+    #[test]
+    fn hd_rule() {
+        assert!(!is_hd(719) && is_hd(720) && is_hd(1080) && !is_hd(360));
     }
 
     #[test]
