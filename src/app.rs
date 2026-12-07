@@ -90,10 +90,21 @@ impl<'a> App<'a> {
         }
     }
 
-    /// `snipfast` with no `--capture`: the main window.
-    pub fn home(args: Args, cfg: &'a Config, out: &'a mut Outcome, clip: &'a mut Clip) -> Self {
+    /// `snipfast` with no `--capture`: the main window. `settings` (`--settings`): the Settings card is open and the
+    /// launch-time permission read is skipped.
+    pub fn home(
+        args: Args,
+        cfg: &'a Config,
+        out: &'a mut Outcome,
+        clip: &'a mut Clip,
+        settings: bool,
+    ) -> Self {
         let mut st = HomeState::new(args.mode, args.delay, home::hint_keys(&cfg.hotkey));
-        st.onboard();
+        if settings {
+            st.open_settings(cfg);
+        } else {
+            st.onboard();
+        }
         App {
             stage: Stage::Home(st),
             cfg,

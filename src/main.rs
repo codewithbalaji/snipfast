@@ -37,7 +37,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey (Linux)\n       snipfast --help | --version";
+const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey (Linux)\n       snipfast --settings                                                     main window with Settings open\n       snipfast --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -77,6 +77,8 @@ pub enum Cmd {
     Capture(Args),
     /// `--daemon`: resident process with a tray icon and a global hotkey (Linux).
     Daemon,
+    /// `--settings`: the main window with the Settings card open.
+    Settings,
     Help,
     Version,
 }
@@ -88,12 +90,13 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
         delay: 0,
         ret: false,
     };
-    let (mut capture, mut daemon, mut n) = (false, false, 0);
+    let (mut capture, mut daemon, mut settings, mut n) = (false, false, false, 0);
     while let Some(arg) = args.next() {
         n += 1;
         match arg.as_str() {
             "--capture" => capture = true,
             "--daemon" => daemon = true,
+            "--settings" => settings = true,
             "--return" => a.ret = true,
             "--help" | "-h" => return Ok(Cmd::Help),
             "--version" | "-V" => return Ok(Cmd::Version),
@@ -130,6 +133,13 @@ pub fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Cmd, String>
             Ok(Cmd::Daemon)
         } else {
             Err("--daemon takes no other arguments".into())
+        };
+    }
+    if settings {
+        return if n == 1 {
+            Ok(Cmd::Settings)
+        } else {
+            Err("--settings takes no other arguments".into())
         };
     }
     match (capture, a.ret) {
@@ -456,8 +466,9 @@ fn run_capture(args: Args) -> ExitCode {
     ExitCode::from(out.exit)
 }
 
-/// The main window (screen-1): New starts `snipfast --capture ... --return` and this process ends.
-fn run_home(args: Args) -> ExitCode {
+/// The main window (screen-1): New starts `snipfast --capture ... --return` and this process ends. `settings`: open
+/// with the Settings card (`--settings`).
+fn run_home(args: Args, settings: bool) -> ExitCode {
     if args.mode == Mode::Video && !cfg!(target_os = "linux") {
         report(NO_VIDEO);
         return ExitCode::from(EXIT_USAGE);
@@ -474,7 +485,7 @@ fn run_home(args: Args) -> ExitCode {
         exit: EXIT_DONE,
         spawn: None,
     };
-    let app = app::App::home(args, &cfg, &mut out, &mut clip);
+    let app = app::App::home(args, &cfg, &mut out, &mut clip, settings);
     let viewport = egui::ViewportBuilder::default()
         .with_title("SnipFast")
         .with_app_id(APP_ID)
@@ -517,7 +528,15 @@ fn main() -> ExitCode {
             println!("snipfast {}", env!("CARGO_PKG_VERSION"));
             ExitCode::from(EXIT_DONE)
         }
-        Ok(Cmd::Home(args)) => run_home(args),
+        Ok(Cmd::Home(args)) => run_home(args, false),
+        Ok(Cmd::Settings) => run_home(
+            Args {
+                mode: Mode::Rect,
+                delay: 0,
+                ret: false,
+            },
+            true,
+        ),
         Ok(Cmd::Capture(args)) => run_capture(args),
         #[cfg(target_os = "linux")]
         Ok(Cmd::Daemon) => daemon::run(),
@@ -672,6 +691,30 @@ mod args_tests {
         ] {
             assert!(p(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn args_settings_only_alone() {
+        assert_eq!(p("--settings"), Ok(Cmd::Settings));
+        assert_eq!(p("--settings --help"), Ok(Cmd::Help));
+        for bad in [
+            "--settings --capture",
+            "--capture --settings",
+            "--settings --mode full",
+            "--mode full --settings",
+            "--settings --daemon",
+            "--daemon --settings",
+            "--settings --return",
+            "--settings --delay 3",
+            "--settings --settings",
+        ] {
+            assert!(p(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            p("--settings --capture"),
+            Err("--settings takes no other arguments".into())
+        );
+        assert!(USAGE.contains("--settings"));
     }
 
     #[test]

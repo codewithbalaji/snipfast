@@ -44,6 +44,13 @@ impl HomeState {
         }
     }
 
+    /// Opens the Settings card from the live config (or the one read at start).
+    pub fn open_settings(&mut self, cfg: &crate::config::Config) {
+        self.settings = Some(crate::settings::SettingsState::open(
+            self.live.as_ref().unwrap_or(cfg),
+        ));
+    }
+
     /// Main window start: on GNOME Wayland without an onboarding marker, read the permission once. The card opens
     /// only when it is unset or turned off. Writes nothing (S-MARKER).
     pub fn onboard(&mut self) {
@@ -246,9 +253,7 @@ pub fn ui(
         open_settings |= ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma));
     }
     if open_settings && !handing_off && !st.about && !perm_open && st.settings.is_none() {
-        st.settings = Some(crate::settings::SettingsState::open(
-            st.live.as_ref().unwrap_or(cfg),
-        ));
+        st.open_settings(cfg);
     }
     new
 }
