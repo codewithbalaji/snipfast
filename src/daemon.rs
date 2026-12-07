@@ -1,19 +1,31 @@
-//! `snipfast --daemon` (Linux): a resident process with a tray icon and a global hotkey. It opens no window of its own after
+//! `snipfast --daemon` (Linux and Windows): a resident process with a tray icon and a global hotkey. It opens no window of its own after
 //! start. A trigger starts SnipFast's own binary as a separate process with fixed args from `action_args` (a snip, a
 //! recording picker, the main window or `--settings`), so a dead daemon never takes a running SnipFast down with it.
 //! One instance only (lock file, S14).
+#[cfg(target_os = "linux")]
+use crate::APP_ID;
 use crate::app::Spawn;
-use crate::{APP_ID, EXIT_DONE, EXIT_UI, Mode, config};
+use crate::{EXIT_DONE, EXIT_UI, Mode, config};
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+#[cfg(target_os = "linux")]
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-const DEFAULT_HOTKEY: &str = "Super+Shift+S";
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows::acquire_lock;
+#[cfg(windows)]
+pub use self::windows::{allow_foreground, running};
 /// A trigger fires only after this much quiet (X11 and Wayland autorepeat keep sending presses while a key is held).
 const QUIET: Duration = Duration::from_secs(1);
 /// At most this many children that have not exited yet (a snip lingers while it serves the clipboard).
@@ -39,6 +51,25 @@ const TRAY_MODES: [Mode; 2] = [Mode::Rect, Mode::Free];
 /// The only delays a tray item can start (seconds, each at most 30); never read from config.
 const TRAY_DELAYS: [u32; 3] = [3, 5, 10];
 const RECORD: Action = Action::Snip(Some(Mode::Video), 0);
+
+/// The tray menu as lines (submenu items indented, separators as `--`), checked by a test on each platform.
+#[cfg(test)]
+const TRAY_MENU: [&str; 14] = [
+    "New snip",
+    "Snip >",
+    "    Rectangle",
+    "    Freeform",
+    "Delayed snip >",
+    "    3 seconds",
+    "    5 seconds",
+    "    10 seconds",
+    "Record screen",
+    "--",
+    "Open SnipFast",
+    "Settings\u{2026}",
+    "--",
+    "Quit",
+];
 
 /// Args for the child of an action: fixed literals, `Mode::as_str()` of a constant or of the default mode, and a delay
 /// that only ever comes from `TRAY_DELAYS` (S12, S-TRAY).
@@ -84,6 +115,7 @@ pub struct Hotkey {
 
 impl Hotkey {
     /// The portal's trigger syntax, modifiers in a fixed order: `CTRL+ALT+SHIFT+LOGO+<keysym name>`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn portal(&self) -> String {
         let mut s = String::new();
         for (on, name) in [
@@ -104,10 +136,10 @@ impl Hotkey {
         s
     }
 
-    /// The pieces to show on screen, Super first: `["Super", "Shift", "S"]`.
+    /// The pieces to show on screen, Super (Win on Windows) first: `["Super", "Shift", "S"]`.
     pub fn label_parts(&self) -> Vec<String> {
         let mut v: Vec<String> = [
-            (self.sup, "Super"),
+            (self.sup, if cfg!(windows) { "Win" } else { "Super" }),
             (self.ctrl, "Ctrl"),
             (self.alt, "Alt"),
             (self.shift, "Shift"),
@@ -125,6 +157,7 @@ impl Hotkey {
     }
 
     /// X11 keysym: Latin-1 letters and digits are their ASCII value.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn keysym(&self) -> u32 {
         match self.key {
             Key::Char(c) => c as u32,
@@ -134,12 +167,30 @@ impl Hotkey {
     }
 
     /// Standard X11 layout: Ctrl = Control, Alt = Mod1, Super = Mod4 (other layouts: not verified).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn x11_mask(&self) -> u16 {
         // ModMask bits: SHIFT 1, CONTROL 4, M1 8, M4 64.
         u16::from(self.shift)
             | u16::from(self.ctrl) << 2
             | u16::from(self.alt) << 3
             | u16::from(self.sup) << 6
+    }
+
+    /// RegisterHotKey's (modifiers, virtual-key code). MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8, MOD_NOREPEAT 0x4000
+    /// (a held key sends one WM_HOTKEY). Letters: upper-case ASCII (VK_A..VK_Z); digits: ASCII; F1 = 0x70; Print = VK_SNAPSHOT.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn win_vk(&self) -> (u32, u32) {
+        let mods = u32::from(self.alt)
+            | u32::from(self.ctrl) << 1
+            | u32::from(self.shift) << 2
+            | u32::from(self.sup) << 3
+            | 0x4000;
+        let vk = match self.key {
+            Key::Char(c) => u32::from(c.to_ascii_uppercase()),
+            Key::F(n) => 0x6F + u32::from(n),
+            Key::Print => 0x2C,
+        };
+        (mods, vk)
     }
 }
 
@@ -158,7 +209,7 @@ pub fn parse_hotkey(s: &str) -> Result<Option<Hotkey>, &'static str> {
             "ctrl" | "control" => Some(&mut ctrl),
             "alt" => Some(&mut alt),
             "shift" => Some(&mut shift),
-            "super" | "logo" => Some(&mut sup),
+            "super" | "logo" | "win" => Some(&mut sup),
             _ => None,
         };
         if let Some(f) = flag {
@@ -190,7 +241,7 @@ pub fn hint_parts(hotkey: &str) -> Vec<String> {
     match parse_hotkey(hotkey) {
         Ok(Some(h)) => h.label_parts(),
         Ok(None) => vec!["Ctrl".into(), "N".into()],
-        Err(_) => parse_hotkey(DEFAULT_HOTKEY)
+        Err(_) => parse_hotkey(config::DEFAULT_HOTKEY)
             .ok()
             .flatten()
             .map(|h| h.label_parts())
@@ -225,6 +276,7 @@ pub fn should_fire(last: Option<Instant>, now: Instant) -> bool {
 
 /// `runtime`: `$XDG_RUNTIME_DIR`, already checked by `runtime_dir_ok`. Otherwise the state folder: an absolute
 /// `$XDG_STATE_HOME`, else `$HOME/.local/state`, plus `snipfast/daemon.lock`. Never a hard-coded /tmp.
+#[cfg(target_os = "linux")]
 pub fn lock_path(
     runtime: Option<PathBuf>,
     state: Option<OsString>,
@@ -237,17 +289,20 @@ pub fn lock_path(
     Some(base.join("snipfast").join("daemon.lock"))
 }
 
+#[cfg(target_os = "linux")]
 fn my_uid() -> io::Result<u32> {
     Ok(std::fs::metadata("/proc/self")?.uid())
 }
 
 /// A folder only we can use: a real directory (the metadata must come from `symlink_metadata`), ours, no group or
 /// other write.
+#[cfg(target_os = "linux")]
 pub(crate) fn private_dir(m: &std::fs::Metadata, uid: u32) -> bool {
     m.file_type().is_dir() && m.uid() == uid && m.mode() & 0o022 == 0
 }
 
 /// The runtime dir is used only if it is absolute, a directory, ours and closed to group and others.
+#[cfg(target_os = "linux")]
 fn runtime_dir_ok(dir: &Path, uid: u32) -> bool {
     dir.is_absolute()
         && std::fs::metadata(dir)
@@ -258,6 +313,7 @@ fn runtime_dir_ok(dir: &Path, uid: u32) -> bool {
 /// default), so snips we start do not inherit the lock.
 /// `make_dir`: `path` is `<state>/snipfast/daemon.lock`; the folder is created 0700 and must then pass `private_dir`
 /// (no chmod, an existing wrong folder is an error).
+#[cfg(target_os = "linux")]
 pub fn take_lock(path: &Path, make_dir: bool) -> io::Result<Option<File>> {
     if make_dir {
         let dir = path
@@ -285,6 +341,7 @@ pub fn take_lock(path: &Path, make_dir: bool) -> io::Result<Option<File>> {
 }
 
 /// The lock file and whether its folder must be made (the state folder; the runtime dir exists already).
+#[cfg(target_os = "linux")]
 fn lock_target() -> io::Result<(PathBuf, bool)> {
     let uid = my_uid()?;
     let runtime =
@@ -299,6 +356,7 @@ fn lock_target() -> io::Result<(PathBuf, bool)> {
     Ok((path, make_dir))
 }
 
+#[cfg(target_os = "linux")]
 fn acquire_lock() -> io::Result<Option<File>> {
     let (path, make_dir) = lock_target()?;
     take_lock(&path, make_dir)
@@ -306,10 +364,12 @@ fn acquire_lock() -> io::Result<Option<File>> {
 
 /// True if another daemon holds the lock now. The probe fd is dropped at once. Any error counts as "not running":
 /// the daemon we then start reports the real problem itself.
+#[cfg(target_os = "linux")]
 pub fn running() -> bool {
     lock_target().is_ok_and(|(p, m)| held(&p, m))
 }
 
+#[cfg(target_os = "linux")]
 fn held(path: &Path, make_dir: bool) -> bool {
     take_lock(path, make_dir).is_ok_and(|f| f.is_none())
 }
@@ -318,6 +378,7 @@ fn held(path: &Path, make_dir: bool) -> bool {
 
 /// Returns after starting a thread that sends `Start(NEW)` on each press, and `HotkeyGone` if it stops (also on a panic).
 /// `Ok(())` from the backends means the receiver is gone, so there is nobody to tell.
+#[cfg(target_os = "linux")]
 fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
     std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -337,10 +398,12 @@ fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
 }
 
 /// 1..=4096 bytes, no NUL: the only form of an activation token that goes into a child's environment.
+#[cfg(target_os = "linux")]
 pub fn valid_token(t: &str) -> Option<String> {
     ((1..=4096).contains(&t.len()) && !t.contains('\0')).then(|| t.to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn token_from(
     opts: &std::collections::HashMap<String, ashpd::zbus::wire::OwnedVariant>,
 ) -> Option<String> {
@@ -351,6 +414,7 @@ fn token_from(
 
 /// GNOME and KDE on Wayland: the GlobalShortcuts portal. Returns the reason text when it stops (`Ok` = receiver gone). No error text here
 /// carries a token. The `session` and the portal proxy live for the whole call.
+#[cfg(target_os = "linux")]
 async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     use futures_util::StreamExt;
@@ -392,16 +456,19 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
 /// elsewhere), once and with no retry: ksni drives its callbacks and its D-Bus input from one thread, so sleeping here
 /// would block the very delivery being waited for (a late token goes to ksni's next event instead). Checked by
 /// `valid_token`, never printed or stored. Not verified: whether GNOME's AppIndicator sends one.
+#[cfg(target_os = "linux")]
 fn tray_token() -> Option<String> {
     ksni::current_xdg_activation_token().and_then(|t| valid_token(&t))
 }
 
 /// Tray icon: snips, a delayed snip, Record screen, the main window, Settings and Quit. It only sends a typed `Action`
 /// (plus the activation token) to `run_loop`: it never reads the config or writes anything (S-TRAY).
+#[cfg(target_os = "linux")]
 struct SnipFastTray {
     tx: mpsc::Sender<Msg>,
 }
 
+#[cfg(target_os = "linux")]
 impl SnipFastTray {
     fn send(&self, a: Action) {
         let _ = self.tx.send(Msg::Start(a, tray_token()));
@@ -416,6 +483,7 @@ impl SnipFastTray {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl ksni::Tray for SnipFastTray {
     fn id(&self) -> String {
         "snipfast".into()
@@ -481,6 +549,7 @@ impl ksni::Tray for SnipFastTray {
 /// The handle is kept for the whole run; whether dropping it removes the icon is not verified. `assume_sni_available`:
 /// at login the AppIndicator watcher may not be up yet, so a missing watcher is not an error (the icon appears when it
 /// starts). `None` only if the tray service itself could not start (for example no session bus).
+#[cfg(target_os = "linux")]
 fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipFastTray>> {
     use ksni::blocking::TrayMethods;
     match (SnipFastTray { tx }).assume_sni_available(true).spawn() {
@@ -494,6 +563,7 @@ fn start_tray(tx: mpsc::Sender<Msg>) -> Option<ksni::blocking::Handle<SnipFastTr
 
 /// First keycode whose column 0 (no modifier) is `sym`. `keysyms` is `get_keyboard_mapping` data: `per` entries per
 /// keycode, starting at keycode `min`. Other columns (shifted, AltGr) are ignored.
+#[cfg(target_os = "linux")]
 fn keycode_for(min: u8, per: u8, keysyms: &[u32], sym: u32) -> Option<u8> {
     let per = usize::from(per);
     if per == 0 {
@@ -506,6 +576,7 @@ fn keycode_for(min: u8, per: u8, keysyms: &[u32], sym: u32) -> Option<u8> {
 /// X11: grab the key on the root window. One grab per NumLock and CapsLock combination, or a lit lock key would hide
 /// the hotkey. Returns the reason text when it stops (`Ok` = receiver gone). If one grab fails, returning drops the connection, which releases
 /// the grabs that did succeed.
+#[cfg(target_os = "linux")]
 fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
@@ -577,16 +648,24 @@ pub fn run() -> ExitCode {
     let hk = match parse_hotkey(&cfg.hotkey) {
         Ok(h) => h,
         Err(why) => {
-            eprintln!("snipfast: hotkey invalid ({why}), using {DEFAULT_HOTKEY}");
-            parse_hotkey(DEFAULT_HOTKEY).ok().flatten()
+            eprintln!(
+                "snipfast: hotkey invalid ({why}), using {}",
+                config::DEFAULT_HOTKEY
+            );
+            parse_hotkey(config::DEFAULT_HOTKEY).ok().flatten()
         }
     };
     let (tx, rx) = mpsc::channel::<Msg>();
+    #[cfg(target_os = "linux")]
     if let Some(hk) = hk {
         start_hotkey(hk, tx.clone());
     }
+    #[cfg(target_os = "linux")]
     let _tray = start_tray(tx.clone()); // held until run() returns
+    #[cfg(target_os = "linux")]
     let tray_ok = _tray.is_some();
+    #[cfg(windows)]
+    let tray_ok = self::windows::start(hk, tx.clone()); // icon, menu and hotkey share one thread's message loop
     drop(tx);
     if hk.is_none() && !tray_ok {
         crate::report("Nothing to run: no hotkey and no tray icon.");
@@ -678,6 +757,7 @@ fn run_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -705,18 +785,22 @@ mod tests {
     }
 
     /// A fresh temp folder, removed again on drop.
+    #[cfg(target_os = "linux")]
     struct Tmp(PathBuf);
+    #[cfg(target_os = "linux")]
     impl std::ops::Deref for Tmp {
         type Target = PathBuf;
         fn deref(&self) -> &PathBuf {
             &self.0
         }
     }
+    #[cfg(target_os = "linux")]
     impl Drop for Tmp {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    #[cfg(target_os = "linux")]
     fn tmp(name: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!(
             "snipfast-daemon-test-{}-{name}",
@@ -726,6 +810,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         Tmp(d)
     }
+    #[cfg(target_os = "linux")]
     fn chmod(p: &Path, mode: u32) {
         std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     }
@@ -736,27 +821,30 @@ mod tests {
     #[test]
     fn hint_parts_follow_the_daemon_rules() {
         let p = |s: &str| hint_parts(s).join("+");
+        let sup = if cfg!(windows) { "Win" } else { "Super" };
         assert_eq!(
             p("Super+Shift+S"),
-            "Super+Shift+S",
+            format!("{sup}+Shift+S"),
             "Super first, then Ctrl, Alt, Shift"
         );
         assert_eq!(p("ctrl+alt+F5"), "Ctrl+Alt+F5");
         assert_eq!(p("print"), "Print Screen");
         assert_eq!(
             p("S"),
-            "Super+Shift+S",
+            p(config::DEFAULT_HOTKEY),
             "invalid: the default the daemon falls back to"
         );
         assert_eq!(p(""), "Ctrl+N", "no hotkey: the window's own shortcut");
         assert_eq!(p("   "), "Ctrl+N");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn app_id_is_valid() {
         assert!(APP_ID.parse::<ashpd::AppID>().is_ok());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn token_validation() {
         assert_eq!(valid_token("t"), Some("t".to_string()));
@@ -766,6 +854,7 @@ mod tests {
         assert_eq!(valid_token(&"x".repeat(4097)), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn keycode_lookup() {
         // 3 keycodes (min 8), 2 columns each: [a A] [s S] [x s]
@@ -805,6 +894,32 @@ mod tests {
     }
 
     #[test]
+    fn win_vk_codes() {
+        let vk = |s: &str| hk(s).win_vk();
+        assert_eq!(vk("Ctrl+Shift+Print"), (2 | 4 | 0x4000, 0x2C));
+        assert_eq!(vk("Alt+Shift+s"), (1 | 4 | 0x4000, 0x53));
+        assert_eq!(vk("Win+Alt+1"), (8 | 1 | 0x4000, 0x31));
+        assert_eq!(vk("Ctrl+F1"), (2 | 0x4000, 0x70));
+        assert_eq!(vk("F12"), (0x4000, 0x7B));
+        assert_eq!(vk("Print"), (0x4000, 0x2C));
+    }
+
+    #[test]
+    fn default_hotkey_parses() {
+        assert!(parse_hotkey(config::DEFAULT_HOTKEY).unwrap().is_some());
+    }
+
+    #[test]
+    fn win_is_super() {
+        assert_eq!(hk("Win+Shift+S"), hk("Super+Shift+S"));
+        assert_eq!(hk("win+shift+s"), hk("Logo+Shift+S"));
+        assert!(
+            parse_hotkey("Win+Super+S").is_err(),
+            "the same modifier twice"
+        );
+    }
+
+    #[test]
     fn hotkey_errors_are_fixed_and_do_not_echo() {
         for bad in [
             "S",
@@ -812,7 +927,7 @@ mod tests {
             "Ctrl+Shift",
             "Ctrl+Ctrl+S",
             "Hyper+S",
-            "Win+S",
+            "Win+Win+S",
             "Ctrl+Enter",
             "Ctrl+é",
             "Ctrl+F0",
@@ -831,6 +946,7 @@ mod tests {
         assert!(e.len() <= 80 && !e.contains("xxx"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn lock_path_order() {
         let s = |v: &str| Some(OsString::from(v));
@@ -855,6 +971,7 @@ mod tests {
         assert_eq!(lock_path(None, s(""), s("rel")), None);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn private_dir_checks() {
         let uid = my_uid().unwrap();
@@ -876,6 +993,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn runtime_dir_checks() {
         let uid = my_uid().unwrap();
@@ -891,6 +1009,7 @@ mod tests {
         assert!(!runtime_dir_ok(&d.join("missing"), uid));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn private_dir_rejects_symlink() {
         let uid = my_uid().unwrap();
@@ -904,6 +1023,7 @@ mod tests {
         ));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn take_lock_exclusive_and_modes() {
         let d = tmp("lock");
@@ -919,6 +1039,7 @@ mod tests {
         assert!(take_lock(&p, true).unwrap().is_some());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn held_while_another_fd_has_the_lock() {
         let p = tmp("held").join("snipfast").join("daemon.lock");
@@ -929,6 +1050,7 @@ mod tests {
         assert!(!held(&p, true), "the probe must not keep the lock");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn take_lock_refuses_open_or_linked_folder() {
         let d = tmp("badlock");
@@ -1215,6 +1337,7 @@ mod tests {
     }
 
     /// The menu as `label` lines, submenu items indented, separators as `--`.
+    #[cfg(target_os = "linux")]
     fn menu_lines() -> Vec<String> {
         use ksni::{Tray, menu::MenuItem};
         let (tx, _rx) = mpsc::channel();
@@ -1237,26 +1360,9 @@ mod tests {
         out
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tray_menu_entries() {
-        assert_eq!(
-            menu_lines(),
-            [
-                "New snip",
-                "Snip >",
-                "    Rectangle",
-                "    Freeform",
-                "Delayed snip >",
-                "    3 seconds",
-                "    5 seconds",
-                "    10 seconds",
-                "Record screen",
-                "--",
-                "Open SnipFast",
-                "Settings\u{2026}",
-                "--",
-                "Quit",
-            ]
-        );
+        assert_eq!(menu_lines(), TRAY_MENU);
     }
 }

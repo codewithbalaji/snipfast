@@ -1,6 +1,6 @@
 # Measurements
 
-Every number here was measured on one GNOME Wayland laptop (1920x1080, one monitor). Nothing here is compared with other tools: none of them were measured on the same machine.
+Every number here was measured on one GNOME Wayland laptop (1920x1080, one monitor), except the Windows text recognition numbers in their own section. Nothing here is compared with other tools: none of them were measured on the same machine.
 
 | What | Value | How it was measured |
 |---|---|---|
@@ -9,7 +9,7 @@ Every number here was measured on one GNOME Wayland laptop (1920x1080, one monit
 | Main window memory | about 110 MB | GNOME Resources, main window open. Not a PSS measurement. |
 | Cold start to first overlay frame | 780 to 980 ms over 5 runs (median 845 ms) | temporary first-frame timer (not part of the code); most of it is the silent portal screenshot. Measured on an earlier build. |
 
-GStreamer and tesseract are separate programs and are not part of the binary size or the memory figure.
+GStreamer and tesseract are separate programs and are not part of the binary size or the memory figure; the Windows OCR engine is part of Windows.
 
 ## Text recognition
 
@@ -22,6 +22,17 @@ tesseract 5.5.0, `eng`, one thread, release build, fixture images made of fake t
 - Dark-theme images are inverted before the run: in a one-run synthetic check that cut a dense 1080p image from 6.6 s to 4.7 s with the same word count.
 - Real screenshots are not measured. The time grows faster than the size for dense text (a 4K dense page took about 34 s in an earlier spike, which is why larger images are refused).
 
+### Windows
+
+Windows.Media.Ocr on one Windows 11 laptop (build 26300), release test build, first language of the Windows language list, the same fake-text fixture tiled to each size, one run each (counts only, no word list). The engine is created before timing; the first run includes the first bitmap and buffer activation.
+
+- 300x62 snip: 2 lines, 8 ms.
+- 600x300 image (enlarged 2x first): 25 lines, 36 ms.
+- Dense 1920x1080 image: 340 lines, 191 ms.
+- Not measured: a 4K image, peak memory, real screenshots, other languages.
+
+The release exe with text recognition is 8,441,856 B, +39,936 B over the same build before it (8,401,920 B).
+
 ## Video encoder cost
 
 Child process, test patterns from `videotestsrc` as BGRA 1920x1080 at 30 fps, 10 s each, so source and colour conversion are much more expensive than the real PipeWire stream. Percent of one core, from the child's CPU time.
@@ -33,4 +44,4 @@ Child process, test patterns from `videotestsrc` as BGRA 1920x1080 at 30 fps, 10
 - Child memory: 41 to 54 MB (`veryfast`: 48 to 69 MB).
 - On a real screen (a 1280x720 area of GNOME, x264 `veryfast` on two threads): 74% of a core and 64 MB. The final setting is not measured on a real stream yet.
 
-Not measured: Windows, KDE, X11, and starting from a keyboard shortcut instead of a terminal.
+Not measured: Windows (other than text recognition above), KDE, X11, and starting from a keyboard shortcut instead of a terminal.

@@ -34,6 +34,13 @@ impl ThemePref {
     }
 }
 
+/// The daemon's key when `hotkey` is not set or invalid. Windows reserves Win+Shift+S and PrintScreen (Snipping Tool).
+pub const DEFAULT_HOTKEY: &str = if cfg!(windows) {
+    "Ctrl+Shift+Print"
+} else {
+    "Super+Shift+S"
+};
+
 #[derive(serde::Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -43,16 +50,13 @@ pub struct Config {
     pub clipboard_history: bool,
     /// Linux: stop serving the clipboard after N minutes. 0 = no limit.
     pub clipboard_linger_max_mins: u32,
-    /// Daemon only (Linux): the key that starts a snip. "" = none. On Wayland GNOME only takes it as a suggestion.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Daemon only: the key that starts a snip. "" = none. On Wayland GNOME only takes it as a suggestion.
     pub hotkey: String,
     /// Daemon only: the mode of snips the daemon starts (hotkey, tray).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub default_mode: crate::Mode,
     /// Light, dark or follow the desktop.
     pub theme: ThemePref,
-    /// Linux: draw the mouse cursor into recordings.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Draw the mouse cursor into recordings.
     pub record_cursor: bool,
     /// Set by `load` when an existing file could not be used; shown in the editor status.
     #[serde(skip)]
@@ -65,7 +69,7 @@ impl Default for Config {
             auto_copy: true,
             clipboard_history: true,
             clipboard_linger_max_mins: 0,
-            hotkey: "Super+Shift+S".into(),
+            hotkey: DEFAULT_HOTKEY.into(),
             default_mode: crate::Mode::Rect,
             theme: ThemePref::System,
             record_cursor: true,
@@ -278,7 +282,6 @@ pub fn load() -> Config {
 }
 
 /// For the daemon, once per trigger: no output, no migration. None when the file is unusable.
-#[cfg(target_os = "linux")]
 pub fn load_quiet() -> Option<Config> {
     match read_text(&config_path()?, false) {
         Ok(None) => Some(Config::default()),
@@ -463,7 +466,7 @@ mod tests {
                 auto_copy: true,
                 clipboard_history: true,
                 clipboard_linger_max_mins: 0,
-                hotkey: "Super+Shift+S".into(),
+                hotkey: DEFAULT_HOTKEY.into(),
                 default_mode: crate::Mode::Rect,
                 theme: ThemePref::System,
                 record_cursor: true,
@@ -471,7 +474,7 @@ mod tests {
             }
         );
         assert_eq!(parse("").unwrap(), Config::default());
-        assert_eq!(Config::default().hotkey, "Super+Shift+S");
+        assert_eq!(Config::default().hotkey, DEFAULT_HOTKEY);
     }
 
     #[test]

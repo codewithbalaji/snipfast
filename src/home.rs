@@ -7,8 +7,6 @@ use eframe::egui::{self, Key, Layout, Modifiers};
 /// Tooltip on every Window choice on Wayland: what GNOME's own screenshot tool does besides handing us the image.
 pub const WAYLAND_WINDOW_NOTE: &str = "GNOME's screenshot tool takes this snip. It also copies it to the clipboard (clipboard history can see it), saves a PNG that SnipFast deletes (kept if you deny Share), adds a Recent files entry and shows a notification.";
 
-const NO_VIDEO_TIP: &str = "Screen recording is coming soon on Windows";
-
 pub struct HomeState {
     pub mode: Mode,
     pub delay: u32,
@@ -98,15 +96,9 @@ fn delay_icon(d: u32) -> Icon {
     }
 }
 
-/// The shortcut pieces for the hint (see `daemon::hint_parts`; the window's own Ctrl+N where there is no daemon).
+/// The shortcut pieces for the hint (see `daemon::hint_parts`; the window's own Ctrl+N when there is no hotkey).
 pub fn hint_keys(hotkey: &str) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    return crate::daemon::hint_parts(hotkey);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = hotkey;
-        vec!["Ctrl".into(), "N".into()]
-    }
+    crate::daemon::hint_parts(hotkey)
 }
 
 /// `New`, the photo/video toggle and the two dropdowns. True when New was pressed. `window`: offer Window (see
@@ -126,12 +118,10 @@ pub fn new_controls(
     }
     .clicked();
     ui.add_space(ui::GAP);
-    let video_ok = cfg!(target_os = "linux");
     let mut sel = usize::from(*mode == Mode::Video);
-    let video_tip = if video_ok { "Record" } else { NO_VIDEO_TIP };
     if ui::segmented(
         ui,
-        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, video_tip, video_ok)],
+        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", true)],
         &mut sel,
     ) {
         // Back to camera resets the shape to Rectangle instead of remembering it.
@@ -232,7 +222,7 @@ pub fn ui(
                 );
             }
         });
-    crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
+    crate::about::show(&ctx, &mut st.about, &cfg.hotkey);
     settings_card(st, &ctx);
     #[cfg(target_os = "linux")]
     perm_card(st, &ctx, wayland_backend, handing_off);

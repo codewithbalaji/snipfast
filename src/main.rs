@@ -1,3 +1,10 @@
+// Release builds on Windows are GUI-subsystem: no console window behind the editor. Debug and test builds keep the
+// console so `cargo run` and `cargo test` print as usual; the text commands attach the parent console (platform).
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod about;
 mod app;
 mod brand;
@@ -5,7 +12,6 @@ mod brand;
 mod child;
 mod clip;
 mod config;
-#[cfg(target_os = "linux")]
 mod daemon;
 mod editor;
 mod export;
@@ -15,19 +21,18 @@ mod overlay;
 #[cfg(target_os = "linux")]
 mod perm;
 mod platform;
-#[cfg(target_os = "linux")]
 mod recbar;
-#[cfg(target_os = "linux")]
 mod record;
 mod settings;
 mod shot;
 mod ui;
+#[cfg(windows)]
+mod winrec;
 
 /// Must match the .desktop file name (assets/): the portal looks the app up by it and GNOME links windows to the icon by it.
 pub const APP_ID: &str = "io.github.codewithbalaji.SnipFast";
 
 use eframe::egui;
-use std::io::IsTerminal;
 use std::process::ExitCode;
 
 /// Exit codes (plan section 6).
@@ -37,7 +42,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey (Linux)\n       snipfast --settings                                                     main window with Settings open\n       snipfast --help | --version";
+const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey\n       snipfast --settings                                                     main window with Settings open\n       snipfast --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,7 +51,7 @@ pub enum Mode {
     Window,
     Free,
     Full,
-    /// Screen recording (Linux): drag an area or press Full, then Start.
+    /// Screen recording: drag an area or press Full, then Start.
     Video,
 }
 
@@ -75,7 +80,7 @@ pub struct Args {
 pub enum Cmd {
     Home(Args),
     Capture(Args),
-    /// `--daemon`: resident process with a tray icon and a global hotkey (Linux).
+    /// `--daemon`: resident process with a tray icon and a global hotkey.
     Daemon,
     /// `--settings`: the main window with the Settings card open.
     Settings,
@@ -159,8 +164,6 @@ pub fn window_allowed(cfg: &config::Config) -> bool {
     window_ok(cfg.clipboard_history, platform::wayland())
 }
 
-const NO_VIDEO: &str = "Video recording is coming soon on Windows";
-
 /// Video runs as an X11 client (XWayland on a Wayland session): only X11 windows can be placed, stay on top and be
 /// click-through on GNOME. The recording itself still uses the portal on Wayland.
 #[cfg(target_os = "linux")]
@@ -195,7 +198,6 @@ pub fn switch_args(mode: Mode, ret: bool) -> Vec<String> {
 }
 
 /// Args for a snip the daemon starts: no `--return` (nothing to return to), no delay. Only fixed strings (S12).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn daemon_args(mode: Mode) -> Vec<String> {
     ["--capture", "--mode", mode.as_str()]
         .map(String::from)
@@ -243,6 +245,12 @@ pub fn spawn_exe(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    #[cfg(windows)]
+    if daemon.is_some() {
+        // The hotkey or tray click gave this process the foreground right; pass it on (D6). Also fires when the main
+        // window starts the daemon itself, which is harmless.
+        crate::daemon::allow_foreground(child.id());
+    }
     let live = daemon.cloned();
     if let Some(l) = &live {
         l.fetch_add(1, SeqCst);
@@ -256,9 +264,8 @@ pub fn spawn_exe(
     Ok(())
 }
 
-/// Linux: the main window also starts the tray and hotkey daemon unless one holds the lock. Fire and forget: a failure
+/// The main window also starts the tray and hotkey daemon unless one holds the lock. Fire and forget: a failure
 /// only prints one fixed line, the window still opens.
-#[cfg(target_os = "linux")]
 fn start_daemon() {
     if daemon::running() {
         return;
@@ -285,10 +292,19 @@ fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     true
 }
 
-/// stderr, plus an error window when stderr is not a terminal (started from a shortcut: nobody reads stderr).
+/// Nobody reads stderr. Windows: no stderr handle (Explorer, shortcut, Win+R; a script's redirect is a handle).
+/// Elsewhere: not a terminal (a desktop launch sends stderr to the journal).
+fn stderr_unread() -> bool {
+    #[cfg(windows)]
+    return platform::stderr_unread();
+    #[cfg(not(windows))]
+    !std::io::IsTerminal::is_terminal(&std::io::stderr())
+}
+
+/// stderr, plus an error window when nobody reads stderr (started from a shortcut).
 fn report(msg: &str) {
     eprintln!("snipfast: {msg}");
-    if !std::io::stderr().is_terminal() {
+    if stderr_unread() {
         show_error(msg);
     }
 }
@@ -325,10 +341,6 @@ fn show_error(msg: &str) {
 
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
 fn run_capture(args: Args) -> ExitCode {
-    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
-        report(NO_VIDEO);
-        return ExitCode::from(EXIT_USAGE);
-    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
@@ -469,16 +481,11 @@ fn run_capture(args: Args) -> ExitCode {
 /// The main window (screen-1): New starts `snipfast --capture ... --return` and this process ends. `settings`: open
 /// with the Settings card (`--settings`).
 fn run_home(args: Args, settings: bool) -> ExitCode {
-    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
-        report(NO_VIDEO);
-        return ExitCode::from(EXIT_USAGE);
-    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
-    #[cfg(target_os = "linux")]
     start_daemon();
     let mut clip = clip::Clip::default();
     let mut out = app::Outcome {
@@ -515,9 +522,22 @@ fn run_home(args: Args, settings: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args().skip(1)) {
+    #[cfg(windows)]
+    platform::startup();
+    let cmd = parse_args(std::env::args().skip(1));
+    // GUI paths never attach. --help/--version started from Win+R stay silent (no console to show them in).
+    // --daemon never attaches (Ctrl+C in that terminal would end it); hotkey trouble shows in the tray tooltip.
+    #[cfg(windows)]
+    if matches!(cmd, Err(_) | Ok(Cmd::Help | Cmd::Version)) {
+        platform::attach_console();
+    }
+    match cmd {
         Err(e) => {
             eprintln!("snipfast: {e}\n{USAGE}");
+            #[cfg(windows)]
+            if platform::stderr_unread() {
+                show_error(&e); // shortcut or Win+R with bad args; with a console attached this is skipped
+            }
             ExitCode::from(EXIT_USAGE)
         }
         Ok(Cmd::Help) => {
@@ -538,13 +558,7 @@ fn main() -> ExitCode {
             true,
         ),
         Ok(Cmd::Capture(args)) => run_capture(args),
-        #[cfg(target_os = "linux")]
         Ok(Cmd::Daemon) => daemon::run(),
-        #[cfg(not(target_os = "linux"))]
-        Ok(Cmd::Daemon) => {
-            eprintln!("snipfast: the daemon is coming soon on Windows");
-            ExitCode::from(EXIT_USAGE)
-        }
     }
 }
 

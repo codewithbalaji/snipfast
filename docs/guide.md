@@ -11,8 +11,8 @@ snipfast --capture --mode free     # freeform
 snipfast --capture --mode window   # pick a window (see "Window snip")
 snipfast --capture --mode full     # whole desktop, opens the preview directly
 snipfast --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
-snipfast --capture --mode video    # Linux: record an area to an MP4 (see recording.md)
-snipfast --daemon                  # Linux: tray icon and global hotkey (see daemon.md)
+snipfast --capture --mode video    # record an area to an MP4 (see recording.md)
+snipfast --daemon                  # tray icon and global hotkey (see daemon.md)
 snipfast --settings                # main window with Settings open (no other arguments)
 ```
 
@@ -42,7 +42,7 @@ Tools: Pen, Highlighter, Eraser (removes a whole stroke), Shapes (rectangle, ell
 | Save (PNG or JPG) | Ctrl+S |
 | Copy | Ctrl+C |
 
-Copy, Save and the automatic copy always use the annotated, cropped picture. With `auto_copy` on, the clipboard follows your edits: about a second after the last change, and again when you close the window or press `+ New`. If another program has taken the clipboard in the meantime, SnipFast does not overwrite it, and the window then asks before it closes.
+Copy, Save and the automatic copy always use the annotated, cropped picture. With `auto_copy` on, the clipboard follows your edits: about a second after the last change, and again when you close the window or press `+ New`. If another program has taken the clipboard in the meantime, SnipFast does not overwrite it, and the window then asks before it closes. On Windows this is judged by the clipboard sequence number, so any change by another app counts; the status line then says the snip was not copied, and Copy puts it back.
 
 Annotations do not redact. The highlighter is see-through and shapes are outlines, so the pixels underneath are still in the saved and copied image. Crop the content out instead.
 
@@ -50,7 +50,7 @@ Annotations do not redact. The highlighter is see-through and shapes are outline
 
 - **X11:** pick Window (or start with `--mode window`), hover to highlight the front-most window, click to snip exactly the highlighted frame. This needs an EWMH window manager (Openbox, GNOME, KDE and the like). Without one, SnipFast prints a warning and Window finds nothing. The frame is the window plus the window manager's border and title bar (`_NET_FRAME_EXTENTS`), minus a GTK client-side shadow (`_GTK_FRAME_EXTENTS`). Menus and tooltips cannot be picked, a window half off-screen is cut at the screen edge, and a window covered by another one shows the covering pixels, because the cut comes from the frozen screenshot. Minimised and hidden windows, the desktop and docks are skipped. SnipFast reads only window geometry, map state, state, type and frame extents. It never reads titles, classes or process ids.
 - **Wayland (GNOME):** apps cannot list windows, so SnipFast hands off to GNOME's own screenshot tool (the portal's interactive mode): pick Window there, click a window, confirm the "Share" dialog, and the image opens in the editor. Esc there cancels. What GNOME itself does on this path (Shell 50.1, read from its source, not something SnipFast does or can switch off): it copies the PNG to the clipboard with no hint for clipboard history, writes a PNG to `~/Pictures/Screenshots` (SnipFast deletes it; it stays if you deny Share, not verified), adds a "Recent" entry and shows a "Screenshot captured" notification. Because of the clipboard copy, Window is hidden on Wayland when `clipboard_history = false` (also the safe default after an invalid config), and `snipfast --mode window` then exits with code 2. The Window entries show this note as a tooltip. wlroots portals reportedly ignore the interactive request (not verified, wlroots is out of scope). KDE is not checked.
-- **Windows:** coming soon. Window rectangles will come from `xcap` and the cut from the frozen desktop.
+- **Windows:** pick Window (or start with `--mode window`), hover to highlight the front-most window, click to snip it. The rectangles come from `xcap` (visible, not minimised windows, front-most first) and the cut comes from the frozen desktop, so a window covered by another one shows the covering pixels, as on X11. Titles, app names and process ids are never read. Whether hidden (cloaked) windows are skipped is not verified.
 
 ## Multiple monitors
 

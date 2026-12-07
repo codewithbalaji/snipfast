@@ -19,7 +19,6 @@ enum Section {
     Appearance,
     Snipping,
     Privacy,
-    #[cfg(target_os = "linux")]
     Video,
 }
 
@@ -220,7 +219,6 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
         if ui::switch(ui, &mut v, "Copy each snip to the clipboard").changed() {
             out = apply(st, Section::Snipping, |c| c.auto_copy = v);
         }
-        #[cfg(target_os = "linux")]
         if let Some(o) = start_mode_row(st, ui, p, &cur) {
             out = Some(o);
         }
@@ -248,7 +246,6 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
             }
         });
     }
-    #[cfg(target_os = "linux")]
     ui.add_enabled_ui(st.banner.is_none(), |ui| {
         header(ui, p, "VIDEO");
         let mut v = cur.record_cursor;
@@ -265,9 +262,8 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
     out
 }
 
-/// Linux: the mode of snips the hotkey or the tray starts (the daemon reads it for each trigger). When the file says
+/// The mode of snips the hotkey or the tray starts (the daemon reads it for each trigger). When the file says
 /// Window but Window is not offered (history off on Wayland), the daemon opens Rectangle, and so does this row say.
-#[cfg(target_os = "linux")]
 fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config) -> Option<Out> {
     use crate::Mode;
     use crate::home::{WAYLAND_WINDOW_NOTE, mode_label};

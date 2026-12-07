@@ -9,6 +9,10 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(windows)]
+pub use self::windows::{
+    attach_console, hide_by_title, hide_frame, planted, startup, stderr_unread,
+};
 #[cfg(target_os = "linux")]
 pub use wayland::{Cast, check_cursor_hidden, screencast};
 #[cfg(target_os = "linux")]

@@ -31,16 +31,17 @@ clipboard_history = true
 # Linux: after the window closes, SnipFast keeps serving the clipboard until another app copies something.
 # 0 = no limit; N = give up after N minutes (the clipboard then becomes empty).
 clipboard_linger_max_mins = 0
-# Daemon only (Linux). The key that starts a snip: modifiers Ctrl, Alt, Shift, Super plus a-z, 0-9, F1-F12 or Print,
+# Daemon only. The key that starts a snip: modifiers Ctrl, Alt, Shift, Super (or Win) plus a-z, 0-9, F1-F12 or Print,
 # joined with "+". A letter or digit needs a modifier. "" = no hotkey. On Wayland it is only a suggestion.
+# Default Super+Shift+S on Linux, Ctrl+Shift+Print on Windows.
 hotkey = "Super+Shift+S"
-# Daemon only. The mode of snips the daemon starts: rect, window, free, full or video (Linux).
+# Daemon only. The mode of snips the daemon starts: rect, window, free, full or video.
 # window on Wayland needs clipboard_history = true (otherwise the hotkey opens Rectangle).
 default_mode = "rect"
 # Settings > Theme. system (follows the desktop), light or dark. SNIPFAST_THEME=light|dark still wins.
 theme = "system"
-# Linux: draw the mouse cursor into recordings. false needs a desktop that can leave it out; otherwise the
-# recording is refused before the picker opens (X11: always possible).
+# Draw the mouse cursor into recordings. Linux: false needs a desktop that can leave it out; otherwise the recording
+# is refused before the picker opens (X11: always possible). Windows: false needs Windows 10 version 2004 or later.
 record_cursor = true
 ```
 
@@ -50,8 +51,12 @@ record_cursor = true
 |---|---|
 | 0 | done: the editor was reached and closed, a recording was saved, the main window was closed or started a snip, `--help` / `--version`, or `--daemon` quit from the tray or found another daemon already running |
 | 1 | cancelled: Esc, close or Alt+F4 in the overlay, or Cancel before Start in the recording window, or the portal reported Cancelled (with `--return` the main window is started first) |
-| 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false`, or `--daemon` on Windows (coming soon) |
+| 2 | usage error (bad arguments, message on stderr), `--mode window` on Wayland with `clipboard_history = false` |
 | 3 | capture failed (no portal, permission denied, X11 error, Windows capture error), a Wayland window snip larger than 8192 px, the main window could not start the snip, or a recording failed or was too short |
 | 4 | the window could not start (for example no GPU or GL). `--daemon`: the lock, the binary or the folder checks failed, there is neither hotkey nor tray, the hotkey stopped while there is no tray, or the hotkey and the tray both stopped |
 
-On a capture failure (code 3) a small error window opens when stderr is not a terminal, for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
+On a capture failure (code 3) a small error window opens when nobody reads stderr (Linux: stderr is not a terminal; Windows: there is no stderr handle), for example when started from a shortcut. No window for a cancel. If New cannot start a new process (for example the binary was replaced or deleted while the window was open), an error window opens, from the main window with exit code 3 and from the editor with exit code 0.
+
+### Windows console
+
+The release `snipfast.exe` has no console window. In cmd or PowerShell, `--help`, `--version` and usage errors borrow that console and print there, but only when stdout and stderr are both unset: `> file` and `| more` keep working. In cmd the text appeared in order in a chained command line. PowerShell does not wait for a GUI program: the output may appear after the next prompt, and `$o = & snipfast --version` captures nothing. Use a pipe (`snipfast --version | Out-String`, `| more`), or `Start-Process snipfast -ArgumentList '--capture','--mode','video' -Wait -PassThru` and read `.ExitCode`. Started from a shortcut or Win+R there is no stderr, so a bad argument or a capture failure opens an error window instead (`--help` and `--version` show nothing there). Debug builds (`cargo run`) keep the console. Checked with the release exe on Windows 11; a real Win+R start was emulated with a launch that has no console handles.

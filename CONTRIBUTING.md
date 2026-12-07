@@ -1,12 +1,12 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui. Windows support is coming soon. Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64). Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
 - **Offline.** No network code, no telemetry, no update checks, no cloud upload, no "share" features. A pull request that adds an HTTP, TLS, analytics or crash-reporting crate will be closed. `cargo deny check` and the review look for this.
 - **Small and fast.** One binary, a few seconds from key press to the overlay. Say what a new dependency costs in binary size and start time, and ask before you add one. Prefer the standard library and crates already in `Cargo.lock`.
-- **Private by default.** No history, no logs of content, no state files beyond what `SECURITY.md` lists. Helper programs (tesseract, GStreamer) run as hardened child processes and are never linked or bundled.
+- **Private by default.** No history, no logs of content, no state files beyond what `SECURITY.md` lists. Helper programs (tesseract, GStreamer) on Linux run as hardened child processes and are never linked or bundled; Windows OCR is the in-process OS engine.
 - **Our own design.** Don't copy another product's name, strings, icons or artwork.
 
 If you are unsure whether an idea fits, open a feature request first.
@@ -20,10 +20,12 @@ cargo build --release
 ./target/release/snipfast                          # main window
 ./target/release/snipfast --capture                # rectangle snip
 ./target/release/snipfast --capture --mode window  # window | free | full | video
-./target/release/snipfast --daemon                 # Linux: tray icon and global hotkey
+./target/release/snipfast --daemon                 # tray icon and global hotkey
 ```
 
-Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
+On Windows a debug build's daemon shares the console it was started from (Ctrl+C there ends it). On Windows the main window starts a daemon from the same exe; choose Quit in its tray menu before rebuilding (Windows locks a running exe).
+
+Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool on Linux, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
 
 ## Checks before you open a pull request
 
@@ -56,7 +58,9 @@ Do not commit large media. Screenshots for the README come from `scripts/ui-shot
 
 ## Releases (maintainer)
 
-Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
+Push a tag `vX.Y.Z` that matches the version in `Cargo.toml`. The release workflow builds the Linux tarball and `.deb`, the Windows x86_64 `.zip` (early support, unsigned), `SHA256SUMS` and build-provenance attestations, and uploads them to a **draft** GitHub release. Review the draft and publish it by hand.
+
+Before tagging, build the Windows exe on a Windows machine the way the workflow does (`$env:RUSTFLAGS='-C target-feature=+crt-static -C link-arg=/DEPENDENTLOADFLAG:0x800'`, then `cargo build --release --locked --target x86_64-pc-windows-msvc`, then clear `RUSTFLAGS`) and run it by hand: start it from Explorer (no console window), take a snip, copy and paste, and run `--version` in a terminal. CI cannot start a GUI, and the release-only GUI subsystem is not built by the CI test job.
 
 TODO: an AppImage and a Flatpak. Flatpak needs tesseract and the video encoder bundled first, and its sandbox rules for the portals checked. These are not done, so no workflow exists for them.
 

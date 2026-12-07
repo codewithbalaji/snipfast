@@ -1,8 +1,9 @@
-//! Text lines from a snip (M5), read by the system `tesseract` CLI on Linux (Windows: not yet).
-//! Recognised text is never printed, logged or sliced by byte index (S15). The image goes through a pipe: no temp
-//! files. Tesseract's stderr is never read.
+//! Text lines from a snip (M5): the system `tesseract` CLI on Linux, the OCR engine built into Windows
+//! (Windows.Media.Ocr, in-process) on Windows.
+//! Recognised text is never printed, logged or sliced by byte index (S15). No temp files on either OS. Tesseract's
+//! stderr is never read. Never format a `windows::core::Error` with `{e}` or `{e:?}` here: HRESULT only.
 use crate::shot::PxRect;
-use image::RgbaImage;
+use image::{RgbImage, RgbaImage};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 /// One recognised line in base-image px. No `Debug`: it holds the user's text.
@@ -16,11 +17,31 @@ pub const MAX_PX: u64 = 3840 * 2160;
 
 pub const TOO_BIG: &str = "Too large for text detection; crop it first";
 
+/// Windows.Media.Ocr refuses a side over OcrEngine::MaxImageDimension (10000 on Windows 11).
+const MAX_SIDE: u32 = 10_000;
+
 pub fn too_big(w: u32, h: u32) -> bool {
-    u64::from(w) * u64::from(h) > MAX_PX
+    u64::from(w) * u64::from(h) > MAX_PX || cfg!(windows) && w.max(h) > MAX_SIDE
 }
 
-/// Cancel handle of one run. `cancel()` also kills the tesseract child at once (no waiting for the watchdog).
+const MIN_SIDE: u32 = 16;
+/// 2x when w*h <= 1 MP: 8 px text read 38/120 words at 1x and 120/120 at 2x.
+const UPSCALE_BELOW: u64 = 1_000_000;
+const CANCELLED: &str = "Text detection cancelled";
+
+/// 2x for small images, unless the result would be too big (Windows: longest side).
+fn scale(w: u32, h: u32) -> u32 {
+    if u64::from(w) * u64::from(h) <= UPSCALE_BELOW
+        && !too_big(w.saturating_mul(2), h.saturating_mul(2))
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Cancel handle of one run. On Linux `cancel()` also kills the tesseract child at once (no waiting for the
+/// watchdog); on Windows a started run finishes and its result is dropped.
 #[derive(Default)]
 pub struct Job {
     cancelled: AtomicBool,
@@ -49,34 +70,64 @@ impl Job {
 
 /// Lines of `img` in reading order, rects in base px (`origin` = where `img` sits in the base).
 pub fn recognize(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Line>, String> {
+    if job.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
     if too_big(img.width(), img.height()) {
         return Err(TOO_BIG.into());
+    }
+    if img.width().min(img.height()) < MIN_SIDE {
+        return Ok(vec![]); // no process or engine is started
     }
     read(img, origin, job)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn read(_: &RgbaImage, _: [u32; 2], _: &Job) -> Result<Vec<Line>, String> {
-    Err("Text recognition is coming soon on Windows".into())
-}
-
 #[cfg(target_os = "linux")]
 use linux::read;
+#[cfg(windows)]
+use win::read;
+
+/// Composite onto white first, then resize: resizing RGBA mixes the transparent cut-away pixels into the edges.
+fn on_white(img: &RgbaImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b, a] = img.get_pixel(x, y).0.map(u32::from);
+        image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8))
+    })
+}
+
+/// Drops lines with no letter or digit (noise such as "-" or "|").
+fn keep(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+/// `r` = [left, top, right, bottom] in scaled px -> base px: floor/ceil, clamp to w x h, then add `origin`.
+fn to_base(r: [i32; 4], scale: u32, w: u32, h: u32, origin: [u32; 2]) -> Option<PxRect> {
+    let s = scale as i32;
+    let cl = |v: i32, max: u32| v.clamp(0, max as i32) as u32;
+    let (l, t) = (cl(r[0].div_euclid(s), w), cl(r[1].div_euclid(s), h));
+    let (rt, b) = (
+        cl(r[2].saturating_add(s - 1).div_euclid(s), w),
+        cl(r[3].saturating_add(s - 1).div_euclid(s), h),
+    );
+    (rt > l && b > t).then(|| PxRect {
+        x: origin[0] + l,
+        y: origin[1] + t,
+        w: rt - l,
+        h: b - t,
+    })
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
     use crate::child::{capture, find, my_uid, search_dirs};
-    use image::{RgbImage, imageops};
+    use image::imageops;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
-    const MIN_SIDE: u32 = 16;
-    /// 2x when w*h <= 1 MP: 8 px text read 38/120 words at 1x and 120/120 at 2x.
-    const UPSCALE_BELOW: u64 = 1_000_000;
     /// Words below this are dropped; every word under 60 in the spike was wrong anyway.
     const MIN_CONF: f32 = 60.0;
     const TIMEOUT: Duration = Duration::from_secs(60);
@@ -86,23 +137,11 @@ mod linux {
     /// The `--list-langs` probe: a broken install must not hang the worker for good.
     const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
     const PROBE_MAX: usize = 64 << 10;
-    const CANCELLED: &str = "Text detection cancelled";
     const HEADER: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext";
 
     pub fn read(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Line>, String> {
-        if job.is_cancelled() {
-            return Err(CANCELLED.into());
-        }
         let (w, h) = img.dimensions();
-        if w.min(h) < MIN_SIDE {
-            return Ok(vec![]);
-        }
-        let scale = if u64::from(w) * u64::from(h) <= UPSCALE_BELOW {
-            2
-        } else {
-            1
-        };
-        // Composite onto white first, then resize: resizing RGBA mixes the transparent cut-away pixels into the edges.
+        let scale = scale(w, h);
         let mut rgb = on_white(img);
         invert_if_dark(&mut rgb);
         if scale > 1 {
@@ -121,13 +160,6 @@ mod linux {
             .collect())
     }
 
-    fn on_white(img: &RgbaImage) -> RgbImage {
-        RgbImage::from_fn(img.width(), img.height(), |x, y| {
-            let [r, g, b, a] = img.get_pixel(x, y).0.map(u32::from);
-            image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8))
-        })
-    }
-
     /// Dark themes: tesseract reads light-on-dark only on its second, inverted try (+40-60% time, measured), so
     /// hand it dark-on-light directly. Mean of all channels below mid-grey counts as dark.
     fn invert_if_dark(rgb: &mut RgbImage) {
@@ -135,28 +167,6 @@ mod linux {
         if sum / rgb.as_raw().len().max(1) as u64 <= 127 {
             imageops::invert(rgb);
         }
-    }
-
-    /// Drops lines with no letter or digit (noise such as "-" or "|").
-    fn keep(text: &str) -> bool {
-        text.chars().any(char::is_alphanumeric)
-    }
-
-    /// `r` = [left, top, right, bottom] in scaled px -> base px: floor/ceil, clamp to w x h, then add `origin`.
-    fn to_base(r: [i32; 4], scale: u32, w: u32, h: u32, origin: [u32; 2]) -> Option<PxRect> {
-        let s = scale as i32;
-        let cl = |v: i32, max: u32| v.clamp(0, max as i32) as u32;
-        let (l, t) = (cl(r[0].div_euclid(s), w), cl(r[1].div_euclid(s), h));
-        let (rt, b) = (
-            cl(r[2].saturating_add(s - 1).div_euclid(s), w),
-            cl(r[3].saturating_add(s - 1).div_euclid(s), h),
-        );
-        (rt > l && b > t).then(|| PxRect {
-            x: origin[0] + l,
-            y: origin[1] + t,
-            w: rt - l,
-            h: b - t,
-        })
     }
 
     /// Line (level 4) boxes with their words (level 5, conf >= `min_conf`), in tesseract's reading order.
@@ -208,7 +218,7 @@ mod linux {
     }
 
     /// Resolved once per process: a trusted tesseract that lists `eng`.
-    fn tesseract() -> Result<&'static Path, String> {
+    pub(super) fn tesseract() -> Result<&'static Path, String> {
         static EXE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
         EXE.get_or_init(|| {
             let exe = find(
@@ -345,30 +355,8 @@ mod linux {
 
     #[cfg(test)]
     mod tests {
+        use super::super::tests::{have_engine, tiled};
         use super::*;
-
-        fn fixture() -> RgbaImage {
-            image::open(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/ocr-fox.png"
-            ))
-            .unwrap()
-            .to_rgba8()
-        }
-
-        fn tiled(w: u32, h: u32) -> RgbaImage {
-            let f = fixture();
-            RgbaImage::from_fn(w, h, |x, y| *f.get_pixel(x % f.width(), y % f.height()))
-        }
-
-        /// The tesseract tests run only where tesseract and `eng` are installed; elsewhere they say so and pass.
-        fn have_tesseract() -> bool {
-            let ok = tesseract().is_ok();
-            if !ok {
-                eprintln!("skipped: no tesseract");
-            }
-            ok
-        }
 
         fn tsv(rows: &[&str]) -> String {
             let mut s = format!("{HEADER}\n");
@@ -380,47 +368,6 @@ mod linux {
         }
 
         #[test]
-        fn to_base_maps_rects() {
-            let m = |r: Option<PxRect>| r.map(|r| (r.x, r.y, r.w, r.h));
-            assert_eq!(
-                m(to_base([4, 6, 20, 30], 1, 100, 100, [10, 20])),
-                Some((14, 26, 16, 24))
-            );
-            // scale 2: floor left/top, ceil right/bottom
-            assert_eq!(
-                m(to_base([5, 7, 21, 31], 2, 100, 100, [0, 0])),
-                Some((2, 3, 9, 13))
-            );
-            // clamped to the image
-            assert_eq!(
-                m(to_base([-5, -5, 500, 500], 1, 100, 50, [0, 0])),
-                Some((0, 0, 100, 50))
-            );
-            // empty after clamping
-            assert!(to_base([200, 0, 300, 10], 1, 100, 100, [0, 0]).is_none());
-            assert!(to_base([5, 5, 5, 9], 1, 100, 100, [0, 0]).is_none());
-            // no overflow panic on absurd values
-            assert!(to_base([0, 0, i32::MAX, i32::MAX], 2, 100, 100, [0, 0]).is_some());
-        }
-
-        #[test]
-        fn keep_needs_an_alphanumeric() {
-            assert!(keep("5") && keep("A"));
-            assert!(!keep("-") && !keep("  ") && !keep(""));
-        }
-
-        #[test]
-        fn on_white_composites_alpha() {
-            let mut img = RgbaImage::new(3, 1);
-            img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
-            img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
-            img.put_pixel(2, 0, image::Rgba([0, 0, 0, 128]));
-            let rgb = on_white(&img);
-            assert_eq!(rgb.as_raw()[..6], [255, 0, 0, 255, 255, 255]);
-            assert!((126..=128).contains(&rgb.as_raw()[6])); // black at half alpha over white
-        }
-
-        #[test]
         fn invert_if_dark_rules() {
             let mut dark = RgbImage::from_pixel(4, 4, image::Rgb([20, 30, 40]));
             invert_if_dark(&mut dark);
@@ -428,30 +375,6 @@ mod linux {
             let mut light = RgbImage::from_pixel(4, 4, image::Rgb([200, 210, 220]));
             invert_if_dark(&mut light);
             assert_eq!(light.get_pixel(0, 0).0, [200, 210, 220]);
-        }
-
-        #[test]
-        fn dark_theme_reads_like_light() {
-            if !have_tesseract() {
-                return;
-            }
-            let mut img = fixture();
-            for p in img.pixels_mut() {
-                p.0 = [
-                    30 + (255 - p.0[0]) / 2,
-                    30 + (255 - p.0[1]) / 2,
-                    30 + (255 - p.0[2]) / 2,
-                    255,
-                ];
-            }
-            let Ok(lines) = recognize(&img, [0, 0], &Job::default()) else {
-                panic!("recognize failed")
-            };
-            let has = |w: &str| lines.iter().any(|l| l.text.contains(w));
-            assert!(
-                has("quick") && has("12345") && has("jugs"),
-                "dark theme words missing"
-            );
         }
 
         #[test]
@@ -485,88 +408,8 @@ mod linux {
         }
 
         #[test]
-        fn tiny_image_is_empty() {
-            // Below MIN_SIDE: no process is started.
-            let r = recognize(&RgbaImage::new(8, 8), [0, 0], &Job::default());
-            assert!(r.is_ok_and(|l| l.is_empty()));
-        }
-
-        #[test]
-        fn recognize_fixture() {
-            if !have_tesseract() {
-                return;
-            }
-            let img = fixture();
-            let Ok(lines) = recognize(&img, [0, 0], &Job::default()) else {
-                panic!("recognize failed")
-            };
-            assert!(lines.len() >= 2, "expected at least 2 lines");
-            let find = |s: &str| lines.iter().position(|l| l.text.contains(s));
-            let (Some(q), Some(j)) = (find("quick"), find("jugs")) else {
-                panic!("expected words missing")
-            };
-            assert!(
-                lines[q].text.contains("12345"),
-                "12345 not on the quick line"
-            );
-            assert!(
-                q < j && lines[q].rect.y < lines[j].rect.y,
-                "lines out of order"
-            );
-            let (w, h) = img.dimensions();
-            assert!(
-                lines
-                    .iter()
-                    .all(|l| l.rect.x + l.rect.w <= w && l.rect.y + l.rect.h <= h),
-                "rect outside image"
-            );
-        }
-
-        #[test]
-        fn origin_offsets_rects() {
-            if !have_tesseract() {
-                return;
-            }
-            let img = fixture();
-            let (Ok(a), Ok(b)) = (
-                recognize(&img, [0, 0], &Job::default()),
-                recognize(&img, [7, 9], &Job::default()),
-            ) else {
-                panic!("recognize failed")
-            };
-            assert!(
-                a.len() == b.len()
-                    && a.iter()
-                        .zip(&b)
-                        .all(|(p, q)| (p.rect.x + 7, p.rect.y + 9) == (q.rect.x, q.rect.y))
-            );
-        }
-
-        #[test]
-        fn blank_image_has_no_lines() {
-            if !have_tesseract() {
-                return;
-            }
-            let white = RgbaImage::from_pixel(200, 100, image::Rgba([255, 255, 255, 255]));
-            assert!(
-                recognize(&white, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()),
-                "blank must have no lines"
-            );
-        }
-
-        #[test]
-        fn cancel_before_start_runs_nothing() {
-            let job = Job::default();
-            job.cancel();
-            let t = Instant::now();
-            let r = recognize(&fixture(), [0, 0], &job);
-            assert!(r.err().as_deref() == Some(CANCELLED), "must be cancelled");
-            assert!(t.elapsed() < Duration::from_secs(1));
-        }
-
-        #[test]
         fn cancel_from_another_thread_kills_within_500ms() {
-            if !have_tesseract() {
+            if !have_engine() {
                 return;
             }
             let (job, big) = (Job::default(), tiled(1920, 1080));
@@ -594,7 +437,7 @@ mod linux {
 
         #[test]
         fn timeout_kills_and_says_so() {
-            if !have_tesseract() {
+            if !have_engine() {
                 return;
             }
             let job = Job::default();
@@ -614,7 +457,7 @@ mod linux {
                 "The", "quick", "brown", "fox", "12345", "Pack", "my", "box", "with", "five",
                 "dozen", "jugs",
             ];
-            if !have_tesseract() {
+            if !have_engine() {
                 return;
             }
             for (w, h) in [(300, 62), (600, 300), (1920, 1080)] {
@@ -648,14 +491,470 @@ mod linux {
     }
 }
 
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use image::imageops;
+    use std::sync::{Mutex, OnceLock, TryLockError};
+    use std::time::Duration;
+    use windows::Foundation::Rect;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+
+    pub(super) const NO_LANG: &str = "No text recognition language in Windows. Add one in Settings > Time & language > Language & region";
+    /// DLL names windows-core's reg-free fallback would load from the exe's folder (LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+    /// if one of our classes (OcrEngine, SoftwareBitmap, DataWriter) were not registered.
+    const PLANTED: [&str; 7] = [
+        "Windows.Media.Ocr.dll",
+        "Windows.Media.dll",
+        "Windows.Graphics.Imaging.dll",
+        "Windows.Graphics.dll",
+        "Windows.Storage.Streams.dll",
+        "Windows.Storage.dll",
+        "Windows.dll",
+    ];
+
+    fn failed(e: &windows::core::Error) -> String {
+        format!("Text detection failed (Windows OCR {:#010x})", e.code().0)
+    }
+
+    /// Only a working engine is kept: a language added later is picked up by the next run.
+    pub(super) fn engine() -> Result<&'static OcrEngine, String> {
+        static ENGINE: OnceLock<OcrEngine> = OnceLock::new();
+        if let Some(e) = ENGINE.get() {
+            return Ok(e);
+        }
+        // Before the first WinRT activation in the process.
+        // shortcut: TOCTOU against a file planted after the check; a registry pre-check needs unsafe or a new crate.
+        let exe = std::env::current_exe()
+            .map_err(|_| "Text detection failed (program folder)".to_string())?;
+        if let Some(n) = exe
+            .parent()
+            .and_then(|d| crate::platform::planted(d, &PLANTED))
+        {
+            return Err(format!(
+                "Text detection is off: remove {n} from the SnipFast folder"
+            ));
+        }
+        let e = OcrEngine::TryCreateFromUserProfileLanguages()
+            // A null engine (HRESULT 0) is "no OCR language"; anything else is a real failure.
+            .map_err(|e| {
+                if e.code().0 == 0 {
+                    NO_LANG.to_string()
+                } else {
+                    failed(&e)
+                }
+            })?;
+        Ok(ENGINE.get_or_init(|| e))
+    }
+
+    pub fn read(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Line>, String> {
+        let engine = engine()?;
+        let (w, h) = img.dimensions();
+        let s = scale(w, h);
+        // One run at a time: a second concurrent RecognizeAsync on the engine fails with E_ABORT (measured), and a
+        // cancelled run keeps going in its thread while the next one starts. Taken before any pixel copy is made, so a
+        // waiting run holds none; a cancelled waiter returns at once.
+        static BUSY: Mutex<()> = Mutex::new(());
+        let _turn = loop {
+            match BUSY.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if job.is_cancelled() => return Err(CANCELLED.into()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        if job.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        // Composite onto white, then resize (as on Linux). No inversion: Windows OCR reads dark themes as they are (measured).
+        let mut rgb = on_white(img);
+        if s > 1 {
+            rgb = imageops::resize(&rgb, w * s, h * s, imageops::FilterType::Triangle);
+        }
+        let found = run(engine, rgb).map_err(|e| failed(&e))?;
+        drop(_turn);
+        if job.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        Ok(found
+            .into_iter()
+            .filter(|(t, _)| keep(t))
+            .filter_map(|(text, r)| {
+                Some(Line {
+                    rect: to_base(r, s, w, h, origin)?,
+                    text,
+                })
+            })
+            .collect())
+    }
+
+    /// Lines in the engine's order with the union of their word boxes, in `rgb` px. Each copy is dropped once used.
+    /// shortcut: a started run is neither interrupted nor timed out (191 ms for a dense 1080p, measured); store the
+    /// IAsyncOperation in Job and Cancel() it (or poll Status with a deadline) if long or stuck runs are reported.
+    /// A stuck run holds BUSY, so later runs wait until the app is restarted (cancelled waiters return).
+    fn run(engine: &OcrEngine, rgb: RgbImage) -> windows::core::Result<Vec<(String, [i32; 4])>> {
+        let (w, h) = (rgb.width() as i32, rgb.height() as i32);
+        let mut bgra = Vec::with_capacity(rgb.as_raw().len() / 3 * 4);
+        for p in rgb.pixels() {
+            bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        drop(rgb);
+        let wr = DataWriter::new()?;
+        wr.WriteBytes(&bgra)?;
+        drop(bgra);
+        let bmp = SoftwareBitmap::CreateCopyFromBuffer(
+            &wr.DetachBuffer()?,
+            BitmapPixelFormat::Bgra8,
+            w,
+            h,
+        )?;
+        drop(wr);
+        let mut out = vec![];
+        for line in engine.RecognizeAsync(&bmp)?.join()?.Lines()? {
+            let words = line
+                .Words()?
+                .into_iter()
+                .map(|w| w.BoundingRect())
+                .collect::<windows::core::Result<Vec<_>>>()?;
+            if let Some(r) = bounds(&words) {
+                out.push((line.Text()?.to_string_lossy(), r));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Union of word boxes: floor left/top, ceil right/bottom (saturating `as i32`). None without words.
+    fn bounds(words: &[Rect]) -> Option<[i32; 4]> {
+        words
+            .iter()
+            .map(|r| {
+                [
+                    r.X.floor() as i32,
+                    r.Y.floor() as i32,
+                    (r.X + r.Width).ceil() as i32,
+                    (r.Y + r.Height).ceil() as i32,
+                ]
+            })
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::tests::{fixture, have_engine, tiled};
+        use super::*;
+        use std::time::Instant;
+
+        fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+            Rect {
+                X: x,
+                Y: y,
+                Width: w,
+                Height: h,
+            }
+        }
+
+        #[test]
+        fn bounds_rules() {
+            // union, floor left/top, ceil right/bottom
+            let got = bounds(&[rect(10.5, 20.5, 5.0, 4.0), rect(30.0, 18.2, 10.1, 3.0)]);
+            assert_eq!(got, Some([10, 18, 41, 25]));
+            assert_eq!(bounds(&[]), None);
+            // no panic on NaN or huge values (saturating casts)
+            assert!(bounds(&[rect(f32::NAN, f32::NAN, f32::NAN, f32::NAN)]).is_some());
+            assert!(bounds(&[rect(1e30, -1e30, 1e30, 1e30)]).is_some());
+        }
+
+        #[test]
+        fn concurrent_runs_all_succeed() {
+            if !have_engine() {
+                return;
+            }
+            let img = fixture();
+            let counts: Vec<usize> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..3)
+                    .map(|_| s.spawn(|| recognize(&img, [0, 0], &Job::default()).map(|l| l.len())))
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
+            });
+            assert!(
+                counts[0] > 0 && counts.iter().all(|&c| c == counts[0]),
+                "runs differ"
+            );
+        }
+
+        #[test]
+        fn cancelled_waiter_returns_while_another_run_holds_the_engine() {
+            if !have_engine() {
+                return;
+            }
+            let big = tiled(1920, 1080);
+            std::thread::scope(|s| {
+                s.spawn(|| recognize(&big, [0, 0], &Job::default()));
+                std::thread::sleep(Duration::from_millis(30));
+                let job = Job::default();
+                job.cancel();
+                let r = recognize(&fixture(), [0, 0], &job);
+                assert!(r.err().as_deref() == Some(CANCELLED));
+            });
+        }
+
+        #[test]
+        fn max_side_within_engine() {
+            let _ = engine(); // activate through the guarded path first
+            match OcrEngine::MaxImageDimension() {
+                Ok(n) => assert!(MAX_SIDE <= n, "MAX_SIDE above the engine limit"),
+                Err(_) => eprintln!("skipped: MaxImageDimension failed"),
+            }
+        }
+
+        /// Timing, counts only: cargo test --release ocr_timing_windows -- --ignored --nocapture
+        #[test]
+        #[ignore]
+        fn ocr_timing_windows() {
+            if !have_engine() {
+                return;
+            }
+            for (w, h) in [(300, 62), (600, 300), (1920, 1080)] {
+                let img = tiled(w, h);
+                let t = Instant::now();
+                let r = recognize(&img, [0, 0], &Job::default());
+                let ms = t.elapsed().as_millis();
+                let Ok(lines) = r else {
+                    panic!("recognize failed")
+                };
+                eprintln!(
+                    "ocr_timing_windows: {w}x{h}: {} lines, {ms} ms",
+                    lines.len()
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    pub(super) fn fixture() -> RgbaImage {
+        image::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/ocr-fox.png"
+        ))
+        .unwrap()
+        .to_rgba8()
+    }
+
+    pub(super) fn tiled(w: u32, h: u32) -> RgbaImage {
+        let f = fixture();
+        RgbaImage::from_fn(w, h, |x, y| *f.get_pixel(x % f.width(), y % f.height()))
+    }
+
+    /// The engine tests run only where an OCR engine is installed; elsewhere they say so and pass.
+    /// On Windows only "no OCR language" skips: any other activation error fails the test.
+    pub(super) fn have_engine() -> bool {
+        #[cfg(target_os = "linux")]
+        let ok = linux::tesseract().is_ok();
+        #[cfg(windows)]
+        let ok = match win::engine() {
+            Ok(_) => true,
+            Err(e) if e == win::NO_LANG => false,
+            Err(e) => panic!("{e}"),
+        };
+        if !ok {
+            eprintln!("skipped: no OCR engine");
+        }
+        ok
+    }
+
+    #[test]
+    fn to_base_maps_rects() {
+        let m = |r: Option<PxRect>| r.map(|r| (r.x, r.y, r.w, r.h));
+        assert_eq!(
+            m(to_base([4, 6, 20, 30], 1, 100, 100, [10, 20])),
+            Some((14, 26, 16, 24))
+        );
+        // scale 2: floor left/top, ceil right/bottom
+        assert_eq!(
+            m(to_base([5, 7, 21, 31], 2, 100, 100, [0, 0])),
+            Some((2, 3, 9, 13))
+        );
+        // clamped to the image
+        assert_eq!(
+            m(to_base([-5, -5, 500, 500], 1, 100, 50, [0, 0])),
+            Some((0, 0, 100, 50))
+        );
+        // empty after clamping
+        assert!(to_base([200, 0, 300, 10], 1, 100, 100, [0, 0]).is_none());
+        assert!(to_base([5, 5, 5, 9], 1, 100, 100, [0, 0]).is_none());
+        // no overflow panic on absurd values
+        assert!(to_base([0, 0, i32::MAX, i32::MAX], 2, 100, 100, [0, 0]).is_some());
+    }
+
+    #[test]
+    fn keep_needs_an_alphanumeric() {
+        assert!(keep("5") && keep("A"));
+        assert!(!keep("-") && !keep("  ") && !keep(""));
+    }
+
+    #[test]
+    fn on_white_composites_alpha() {
+        let mut img = RgbaImage::new(3, 1);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
+        img.put_pixel(2, 0, image::Rgba([0, 0, 0, 128]));
+        let rgb = on_white(&img);
+        assert_eq!(rgb.as_raw()[..6], [255, 0, 0, 255, 255, 255]);
+        assert!((126..=128).contains(&rgb.as_raw()[6])); // black at half alpha over white
+    }
+
+    #[test]
+    fn dark_theme_reads_like_light() {
+        if !have_engine() {
+            return;
+        }
+        let mut img = fixture();
+        for p in img.pixels_mut() {
+            p.0 = [
+                30 + (255 - p.0[0]) / 2,
+                30 + (255 - p.0[1]) / 2,
+                30 + (255 - p.0[2]) / 2,
+                255,
+            ];
+        }
+        let Ok(lines) = recognize(&img, [0, 0], &Job::default()) else {
+            panic!("recognize failed")
+        };
+        let has = |w: &str| lines.iter().any(|l| l.text.contains(w));
+        assert!(
+            has("quick") && has("12345") && has("jugs"),
+            "dark theme words missing"
+        );
+    }
+
+    #[test]
+    fn tiny_image_is_empty() {
+        // Below MIN_SIDE: no process is started.
+        let r = recognize(&RgbaImage::new(8, 8), [0, 0], &Job::default());
+        assert!(r.is_ok_and(|l| l.is_empty()));
+    }
+
+    #[test]
+    fn recognize_fixture() {
+        if !have_engine() {
+            return;
+        }
+        let img = fixture();
+        let Ok(lines) = recognize(&img, [0, 0], &Job::default()) else {
+            panic!("recognize failed")
+        };
+        assert!(lines.len() >= 2, "expected at least 2 lines");
+        let find = |s: &str| lines.iter().position(|l| l.text.contains(s));
+        let (Some(q), Some(j)) = (find("quick"), find("jugs")) else {
+            panic!("expected words missing")
+        };
+        assert!(
+            lines[q].text.contains("12345"),
+            "12345 not on the quick line"
+        );
+        assert!(
+            q < j && lines[q].rect.y < lines[j].rect.y,
+            "lines out of order"
+        );
+        let (w, h) = img.dimensions();
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.rect.x + l.rect.w <= w && l.rect.y + l.rect.h <= h),
+            "rect outside image"
+        );
+    }
+
+    #[test]
+    fn origin_offsets_rects() {
+        if !have_engine() {
+            return;
+        }
+        let img = fixture();
+        let (Ok(a), Ok(b)) = (
+            recognize(&img, [0, 0], &Job::default()),
+            recognize(&img, [7, 9], &Job::default()),
+        ) else {
+            panic!("recognize failed")
+        };
+        assert!(
+            a.len() == b.len()
+                && a.iter()
+                    .zip(&b)
+                    .all(|(p, q)| (p.rect.x + 7, p.rect.y + 9) == (q.rect.x, q.rect.y))
+        );
+    }
+
+    #[test]
+    fn blank_image_has_no_lines() {
+        if !have_engine() {
+            return;
+        }
+        let white = RgbaImage::from_pixel(200, 100, image::Rgba([255, 255, 255, 255]));
+        assert!(
+            recognize(&white, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()),
+            "blank must have no lines"
+        );
+    }
+
+    #[test]
+    fn cancel_before_start_runs_nothing() {
+        let job = Job::default();
+        job.cancel();
+        let t = Instant::now();
+        let r = recognize(&fixture(), [0, 0], &job);
+        assert!(r.err().as_deref() == Some(CANCELLED), "must be cancelled");
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn too_big_limit() {
         assert!(!too_big(3840, 2160));
         assert!(too_big(3840, 2161));
         assert!(recognize(&RgbaImage::new(3840, 2161), [0, 0], &Job::default()).is_err());
+        // Only Windows has a side limit (OcrEngine::MaxImageDimension).
+        assert_eq!(too_big(10_001, 20), cfg!(windows));
+        assert!(!too_big(10_000, 20));
+        #[cfg(windows)]
+        assert_eq!(
+            recognize(&RgbaImage::new(10_001, 20), [0, 0], &Job::default())
+                .err()
+                .as_deref(),
+            Some(TOO_BIG)
+        );
+    }
+
+    #[test]
+    fn scale_rules() {
+        assert_eq!(scale(1000, 1000), 2);
+        assert_eq!(scale(1001, 1000), 1);
+        assert_eq!(scale(5000, 100), 2);
+        assert_eq!(scale(5001, 100), if cfg!(windows) { 1 } else { 2 });
+    }
+
+    #[test]
+    fn small_image_is_ok() {
+        if !have_engine() {
+            return;
+        }
+        let img = RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]));
+        assert!(recognize(&img, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()));
+        // A thin tall strip: 2x would pass the engine's side limit, so it stays 1x.
+        let strip = RgbaImage::from_pixel(16, 6000, image::Rgba([255, 255, 255, 255]));
+        assert!(recognize(&strip, [0, 0], &Job::default()).is_ok_and(|l| l.is_empty()));
     }
 }
