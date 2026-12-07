@@ -11,7 +11,7 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
-- Windows: copied OCR text with `clipboard_history = false` now also carries the clipboard-manager marker, and a copy fails instead of going out without its markers.
+- Windows: copied OCR text with `clipboard_history = false` now also carries the clipboard-manager marker, and a copy fails if a marker format cannot be registered.
 - Windows: image copies now carry the cloud-sync exclusion and, with `clipboard_history = false` (and for the idle copies while you edit), the Win+V and clipboard-manager markers. Before, the image path set none of them. Checked on Windows 11 at 125%: Win+V lists the first and final copy but not the idle copies, and with `clipboard_history = false` none of them. Cloud sync itself and third-party clipboard managers: not verified on a real machine yet.
 - Windows: automatic copies no longer overwrite something you copied in another app while editing; SnipFast follows the clipboard sequence number, skips the copy and says so in the status line (checked on Windows 11 at 125%, including the discard prompt).
 - Windows: a script that starts `snipfast --capture` with stderr redirected no longer waits on an error window (checked on Windows 11: exit code 2, no window).

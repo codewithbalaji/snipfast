@@ -24,7 +24,7 @@ tesseract 5.5.0, `eng`, one thread, release build, fixture images made of fake t
 
 ### Windows
 
-Windows.Media.Ocr on one Windows 11 laptop (build 26300), release test build, first language of the Windows language list, the same fake-text fixture tiled to each size, one run each (counts only, no word list). The first run also activates the engine.
+Windows.Media.Ocr on one Windows 11 laptop (build 26300), release test build, first language of the Windows language list, the same fake-text fixture tiled to each size, one run each (counts only, no word list). The engine is created before timing; the first run includes the first bitmap and buffer activation.
 
 - 300x62 snip: 2 lines, 8 ms.
 - 600x300 image (enlarged 2x first): 25 lines, 36 ms.

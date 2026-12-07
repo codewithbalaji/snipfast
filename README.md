@@ -80,11 +80,11 @@ snipfast --capture --delay 5       # capture 5 s later
 
 ## Privacy
 
-- **No network.** There is no network code in SnipFast and no HTTP or TLS library in its dependency tree. Nothing is uploaded and nothing phones home. CI runs `cargo deny check` for licences, advisories and sources. See [the details and the limits of this claim](docs/privacy.md#no-network).
+- **No network.** There is no network code in SnipFast and no HTTP or TLS library in its dependency tree. Nothing is uploaded and nothing phones home. On Windows the Text tool runs the OCR engine that is part of Windows inside the process; Microsoft does not document its network use (see [docs/privacy.md](docs/privacy.md#ocr)). CI runs `cargo deny check` for licences, advisories and sources. See [the details and the limits of this claim](docs/privacy.md#no-network).
 - **No history, no logs.** SnipFast keeps no history and writes no logs. Its only files are an empty daemon lock and, on GNOME Wayland, the screen-cast restore token.
 - **The clipboard is yours to manage.** Copies go on the clipboard like any other image, so a clipboard manager may keep them. Set `clipboard_history = false` to ask managers not to (on Windows this keeps snips out of Win+V history, checked on Windows 11, and also asks managers that honour the markers; the cloud sync exclusion is always set, but cloud sync itself was not verified), or `auto_copy = false` to stop automatic copies.
 - **Annotations do not redact.** Pixels under a highlight or shape are still in the file. Crop sensitive content out.
-- **Helper programs are checked.** On Linux, OCR and recording run the system `tesseract` and `gst-launch-1.0` as child processes with fixed arguments and an almost empty environment. On Windows, OCR is the OS engine, called inside the process.
+- **Helper programs are checked.** On Linux, OCR and recording run the system `tesseract` and `gst-launch-1.0` as child processes with fixed arguments and an almost empty environment. On Windows, OCR is the OS engine, called inside the process; it refuses to run if a file named like one of the engine's system DLLs sits next to the exe.
 
 Full details: [docs/privacy.md](docs/privacy.md).
 
@@ -100,7 +100,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, text recognition, copy and save. The tray and hotkey and video recording are coming soon. Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
+- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, text recognition, copy and save. The tray and hotkey and video recording are coming soon. Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling (text recognition box alignment included), text recognition in the release exe, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
 - **The recording bar is new.** Its behaviour on GNOME (staying above other windows, XWayland) and recording sound from a real microphone or system output were not checked by the developer yet; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only on Linux.** On Windows it follows your Windows language list.
