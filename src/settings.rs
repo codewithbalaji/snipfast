@@ -274,7 +274,7 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config
     let mut out = None;
     let shown = crate::daemon::trigger_mode(Some(cur.clone()), crate::platform::wayland());
     row(ui, "Hotkey and tray start", |ui| {
-        let tip = "Mode of snips started by the hotkey or the tray";
+        let tip = "Mode for the hotkey, a tray click, New snip and Delayed snip";
         let label = "Hotkey and tray start";
         ui::text_dropdown(ui, "start_mode", label, mode_label(shown), tip, |ui| {
             for m in [
