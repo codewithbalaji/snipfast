@@ -82,9 +82,6 @@ pub fn recognize(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Lin
     read(img, origin, job)
 }
 
-/// Tooltip and error where there is no text recognition yet (the Text tool is disabled there).
-pub const SOON: &str = "Text recognition is coming soon on Windows";
-
 #[cfg(target_os = "linux")]
 use linux::read;
 #[cfg(windows)]

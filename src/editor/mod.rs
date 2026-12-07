@@ -41,7 +41,7 @@ struct Brush {
 /// The lines of one run, or why there are none.
 type Found = Result<Vec<ocr::Line>, String>;
 
-/// One text-detection run (one tesseract process at most). Dropping it cancels the run and kills tesseract at once.
+/// One text-detection run (one tesseract process at most). Dropping it cancels the run (and on Linux kills tesseract at once).
 struct Worker {
     crop: Option<PxRect>,
     /// None once the result was taken (or dropped).
@@ -905,14 +905,7 @@ fn bar_centre(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar) {
         return; // text, undo and redo are off in crop mode
     }
     let text = st.tool == Tool::Text;
-    let ocr_ok = cfg!(target_os = "linux");
-    let tip = if ocr_ok { "Text actions" } else { ocr::SOON };
-    let r = ui
-        .add_enabled_ui(ocr_ok, |ui| {
-            ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, tip)
-        })
-        .inner;
-    if r.clicked() && !text {
+    if ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, "Text actions").clicked() && !text {
         st.tool = Tool::Text;
         tool_changed(st, Tool::Crop); // any change: clears the draft and shows the text summary
     }
@@ -1685,7 +1678,7 @@ mod tests {
 
     #[test]
     fn text_tool_runs_once_per_crop_and_keeps_the_result() {
-        // 8x8 is under the OCR minimum: no tesseract process is started.
+        // 8x8 is under the OCR minimum: no engine is started.
         let mut st = state();
         st.tool = Tool::Text;
         let wait = |st: &mut EditorState| {
@@ -1698,15 +1691,11 @@ mod tests {
             }
             panic!("the worker never finished");
         };
-        // The result itself is platform-specific (Windows has no OCR yet): assert only which crop it belongs to.
         let done_for = |st: &EditorState| st.ocr.done.as_ref().map(|d| d.0);
         wait(&mut st);
         assert_eq!(done_for(&st), Some(None));
-        #[cfg(target_os = "linux")]
-        {
-            assert!(st.ocr.lines(None).is_some_and(|l| l.is_empty()));
-            assert_eq!(st.status, "No text found");
-        }
+        assert!(st.ocr.lines(None).is_some_and(|l| l.is_empty()));
+        assert_eq!(st.status, "No text found");
         // Cropping makes the result stale; the next frames run again for the new crop.
         edit(&mut st);
         assert!(st.ocr.lines(st.doc.crop()).is_none());
