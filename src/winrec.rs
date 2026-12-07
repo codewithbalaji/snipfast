@@ -57,13 +57,14 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
     MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES,
     MF_MT_YUV_MATRIX, MF_OPENMODE_FAIL_IF_EXIST, MF_OPENMODE_RESET_IF_EXIST,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
-    MFAudioFormat_AAC, MFAudioFormat_PCM, MFCopyImage, MFCreateAttributes, MFCreateFile,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
-    MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown,
-    MFStartup, MFTranscodeContainerType_FMPEG4, MFVideoFormat_H264, MFVideoFormat_RGB32,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
-    MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709, eAVEncH264VProfile_Main,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING,
+    MF_TRANSCODE_CONTAINERTYPE, MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCopyImage,
+    MFCreateAttributes, MFCreateFile, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFNominalRange_16_235,
+    MFSTARTUP_LITE, MFShutdown, MFStartup, MFTranscodeContainerType_FMPEG4, MFVideoFormat_H264,
+    MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
+    MFVideoTransFunc_709, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+    eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -110,7 +111,7 @@ const BUSY: &str = "Another app is using the microphone or sound output exclusiv
 const STALLED: &str =
     "Recording stopped: SnipFast was paused for more than 10 s (sleep or a stall)";
 /// Added to the Done line when a microphone or the output went away during the recording.
-pub(crate) const LOST_NOTE: &str = " (the microphone or system sound stopped partway, a device was disconnected; the rest is silent)";
+pub(crate) const LOST_NOTE: &str = " (the microphone or system sound stopped partway, for example a device was unplugged; the rest of it is silent)";
 const NO_CURSOR_OFF: &str = "This version of Windows cannot hide the mouse cursor in recordings. Turn on Show the mouse cursor in Settings.";
 const LAYOUT: &str =
     "The screen layout changed since the capture started; start the recording again";
@@ -556,7 +557,7 @@ fn build(
         let bytes = MFCreateFile(MF_ACCESSMODE_WRITE, mode, MF_FILEFLAGS_NONE, &url)?;
         *made = true;
         let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 2)?;
+        MFCreateAttributes(&mut attrs, 3)?;
         let attrs = attrs.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         attrs.SetGUID(
             &MF_TRANSCODE_CONTAINERTYPE,
@@ -565,6 +566,12 @@ fn build(
         // D9: DriverStore encoder helpers load under 0x800; never widen DependentLoadFlags; set this to 0 to turn hardware
         // encoding off.
         attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+        // A still screen writes video once a second while audio comes every 100 ms; without this the MP4 sink can block
+        // audio writes and leave the microphone open. Only with sound: video-only keeps back-pressure (the writer's
+        // memory can grow if the encoder is slower than real time).
+        if audio {
+            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        }
         let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), &bytes, &attrs)?;
 
         let out = MFCreateMediaType()?;
@@ -838,6 +845,24 @@ struct Packet {
     n: usize,
 }
 
+/// The audio frame of a packet stamped `a` (QPC, 100 ns) on the timeline that starts at `t0`, never past the clock's
+/// frame `now_f`: a wild timestamp cannot pad the lane far ahead.
+fn packet_frame(a: Option<i64>, t0: i64, now_f: i64) -> Option<i64> {
+    a.map(|a| frame_at(a.saturating_sub(t0)).min(now_f))
+}
+
+/// A packet with no usable time follows the lane. It is dropped if the lane already reaches past the clock, so a faulty
+/// device that keeps sending such packets cannot make the lane grow.
+fn follows(lane_end: i64, now_f: i64) -> bool {
+    lane_end <= now_f.saturating_add(SLACK)
+}
+
+/// A packet of `frames` can be copied: at most the client's buffer (`size` frames), n * 4 bytes do not overflow, and
+/// unless it is silent its data is not null.
+fn packet_ok(frames: usize, size: usize, silent: bool, null: bool) -> bool {
+    frames <= size && frames.checked_mul(4).is_some() && (silent || !null)
+}
+
 /// Everything the client has ready, copied out (at most its buffer size per call). GetBuffer until it reports an empty
 /// buffer (n == 0); the POC used GetNextPacketSize. A bad packet is released and is an error.
 fn pull(_l: &Loaded, src: &Source) -> windows::core::Result<Vec<Packet>> {
@@ -846,8 +871,9 @@ fn pull(_l: &Loaded, src: &Source) -> windows::core::Result<Vec<Packet>> {
     // SAFETY: GetBuffer gets pointers to locals that outlive it. With n > 0 the returned `data` holds n frames of
     // `FMT` (nBlockAlign 4) = n * 4 bytes, valid until the ReleaseBuffer of exactly that n, which runs on every path
     // after a GetBuffer with n > 0 and before any `?`. The bytes are copied into an owned Vec before it, and only if
-    // n fits the room left (so at most the buffer size per call), n * 4 does not overflow, and `data` is not null
-    // (a SILENT packet's data is never read). With n == 0 nothing was handed out and nothing is released.
+    // `packet_ok` (n at most the buffer size, n * 4 does not overflow, `data` not null; a SILENT packet's data is
+    // never read). The draining stops once the room (the buffer size) is used up, so one call returns at most that
+    // many frames. With n == 0 nothing was handed out and nothing is released.
     unsafe {
         loop {
             let (mut data, mut n, mut flags, mut pos) =
@@ -859,25 +885,25 @@ fn pull(_l: &Loaded, src: &Source) -> windows::core::Result<Vec<Packet>> {
             }
             let frames = n as usize;
             let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-            let bytes = frames.checked_mul(4);
-            let ok = frames <= room && bytes.is_some() && (silent || !data.is_null());
-            let pcm = match bytes {
-                Some(b) if ok && !silent => Some(
-                    std::slice::from_raw_parts(data, b)
+            let ok = packet_ok(frames, src.size as usize, silent, data.is_null());
+            let pcm = if ok && !silent {
+                Some(
+                    std::slice::from_raw_parts(data, frames * 4)
                         .as_chunks::<2>()
                         .0
                         .iter()
                         .map(|c| i16::from_le_bytes(*c))
                         .collect::<Vec<i16>>(),
-                ),
-                _ => None,
+                )
+            } else {
+                None
             };
             let released = src.cap.ReleaseBuffer(n);
             if !ok {
                 return Err(E_INVALIDARG.into());
             }
             released?;
-            room -= frames;
+            room = room.saturating_sub(frames);
             let bad_time = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
             out.push(Packet {
                 at: if bad_time {
@@ -888,6 +914,10 @@ fn pull(_l: &Loaded, src: &Source) -> windows::core::Result<Vec<Packet>> {
                 pcm,
                 n: frames,
             });
+            // The buffer's worth is in: leave the rest for the next call (not an error).
+            if room == 0 {
+                return Ok(out);
+            }
         }
     }
 }
@@ -943,9 +973,13 @@ impl Sound {
                 match pull(l, src) {
                     Ok(packets) => {
                         for p in packets {
-                            let at = p.at.map(|a| frame_at(a.saturating_sub(t0)).min(now_f));
-                            place(&mut inp.lane, self.written, at, p.pcm.as_deref(), p.n);
                             inp.last = now;
+                            let at = packet_frame(p.at, t0, now_f);
+                            let lane_end = self.written + frames_in(&inp.lane);
+                            if at.is_none() && !follows(lane_end, now_f) {
+                                continue;
+                            }
+                            place(&mut inp.lane, self.written, at, p.pcm.as_deref(), p.n);
                         }
                     }
                     Err(_) => {
@@ -987,6 +1021,10 @@ impl Sound {
         if self.inputs.is_empty() {
             return Ok(());
         }
+        // Same guard as `step`: an end far past what was written would pad up to hours of silence.
+        if stalled(frame_at(end), self.written) {
+            return Err(STALLED.into());
+        }
         self.take(l, t0, end, lost);
         for inp in &mut self.inputs {
             end_lane(&mut inp.lane, self.written, frame_at(end));
@@ -1005,7 +1043,8 @@ impl Sound {
 // ---- one recording ---------------------------------------------------------------------------------------------
 
 /// Everything a running recording owns. Fields drop in this order: the capture, then the Direct3D objects, then the
-/// writer and its stream, and `loaded` (MFShutdown) last.
+/// writer and its stream, then `sound` (its devices are normally stopped by `close` long before), and `loaded`
+/// (MFShutdown) last.
 struct Session {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
@@ -1076,12 +1115,16 @@ fn open(job: &Job) -> R<Session> {
         return Err(NO_CURSOR_OFF.into());
     }
     let tex = staging(&loaded, &dev, size.0, size.1)?;
+    // A cancel or a refused output path comes before the devices, so they are never turned on for nothing.
+    if job.cancel.load(SeqCst) {
+        return Err(crate::record::CANCELLED.into());
+    }
+    let mode = output(&job.path, job.appended)?;
     // The devices are opened (and refused) before the file exists, and the sound is dropped (stopped) on every return.
     let sound = Sound::open(&loaded, job.audio)?;
     if job.cancel.load(SeqCst) {
         return Err(crate::record::CANCELLED.into());
     }
-    let mode = output(&job.path, job.appended)?;
     let writer = open_writer(&loaded, &job.path, mode, size.0, size.1, job.audio.any())?;
     let closed = Arc::new(AtomicBool::new(false));
     let flag = closed.clone();
@@ -1213,6 +1256,7 @@ impl Session {
                 thread::sleep(POLL);
             }
         }
+        cancelled |= self.cancel.load(SeqCst); // also one that came after the last check in the loop
         // Media Foundation fills still periods itself; this one extra frame makes the file end where the clock did.
         // `end` is where the video ends (100 ns since t0); the sound is cut to it.
         let end = if res.is_ok()
@@ -1240,7 +1284,8 @@ impl Session {
         let _ = self.item.RemoveClosed(self.token);
         let _ = self.pool.Close();
         if cancelled {
-            let _ = finalize(&self.loaded, &self.writer); // its result does not matter, the file goes
+            // No Finalize: the file goes, and Finalize could take a while. The writer is dropped without it (that it
+            // does not block is not verified).
             let Session { writer, path, .. } = self;
             discard(writer, &path);
             return Err(crate::record::CANCELLED.into());
@@ -1548,10 +1593,21 @@ mod tests {
     fn lanes_stay_bounded() {
         // A packet stamped absurdly far ahead is clamped to the clock, so the lane is at most the clock's span.
         let now_f = MAX_GAP;
-        let at = frame_at(i64::MAX / 2).min(now_f);
+        let at = packet_frame(Some(i64::MAX / 2), 0, now_f);
+        assert_eq!(at, Some(now_f));
+        assert_eq!(packet_frame(Some(5_000_000), 0, now_f), Some(24_000));
+        assert_eq!(packet_frame(None, 0, now_f), None);
         let mut lane = Vec::new();
-        place(&mut lane, 0, Some(at), None, 4_800);
+        place(&mut lane, 0, at, None, 4_800);
         assert!(frames_in(&lane) <= MAX_GAP + 4_800);
+        // A packet without a time is dropped once the lane reaches past the clock (by more than SLACK).
+        assert!(follows(now_f + SLACK, now_f) && !follows(now_f + SLACK + 1, now_f));
+        assert!(
+            !follows(frames_in(&lane) + 4_800 + SLACK, now_f),
+            "a faulty device cannot grow it"
+        );
+        // The end of a recording is guarded like the loop: an end 11 s past what was written is a stall.
+        assert!(stalled(frame_at(110_000_000), 0) && !stalled(frame_at(100_000_000), 0));
         assert!(!stalled(MAX_GAP, 0) && stalled(MAX_GAP + 1, 0));
         assert!(!stalled(MAX_GAP + 5, 5));
     }
@@ -1568,6 +1624,28 @@ mod tests {
         assert_eq!(total, time_of(1_000 * 4_800));
         assert_eq!(frame_at(144_000_000_000), 691_200_000, "4 h, no overflow");
         assert_eq!(time_of(i64::MAX), i64::MAX, "saturates, no panic");
+    }
+
+    #[test]
+    fn packet_rules() {
+        assert!(packet_ok(480, 48_000, false, false));
+        assert!(
+            packet_ok(48_000, 48_000, false, false),
+            "exactly the buffer"
+        );
+        assert!(
+            !packet_ok(48_001, 48_000, false, false),
+            "more than the buffer"
+        );
+        assert!(!packet_ok(480, 48_000, false, true), "data missing");
+        assert!(
+            packet_ok(480, 48_000, true, true),
+            "silent data is never read"
+        );
+        assert!(
+            !packet_ok(usize::MAX, usize::MAX, true, false),
+            "n * 4 overflows"
+        );
     }
 
     #[test]
@@ -1748,7 +1826,8 @@ mod tests {
     }
 
     /// Opt-in: records the real screen and whatever this PC plays during 5 s (nothing is played by the test). The check
-    /// comes before any setup, so a plain `--ignored` run touches no audio device.
+    /// comes before any setup, so a plain `--ignored` run touches no audio device: the test passes silently (without
+    /// testing anything) unless SNIPFAST_TEST_SOUND=1 is set.
     #[test]
     #[ignore = "records the real screen and the system sound; needs SNIPFAST_TEST_SOUND=1"]
     fn records_with_system_sound() {
@@ -1765,7 +1844,8 @@ mod tests {
         assert!((5.0..6.0).contains(&secs), "duration {secs}");
     }
 
-    /// Opt-in: opens the real microphone for 2 s. A PC without one, or with access off, refuses with its text.
+    /// Opt-in: opens the real microphone for 2 s. A PC without one, or with access off, refuses with its text. Passes
+    /// silently (without testing anything) unless SNIPFAST_TEST_MIC=1 is set.
     #[test]
     #[ignore = "opens the microphone; needs SNIPFAST_TEST_MIC=1"]
     fn records_microphone_when_asked() {
