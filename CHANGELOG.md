@@ -6,13 +6,13 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Added
 
-- **Windows 10/11 x64, early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). The tray and hotkey, text recognition and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness and loads DLLs from System32 only. Runtime checks on a real machine are listed in docs/limitations.md.
+- **Windows (x64; Windows 10 version 1703 or later, or Windows 11), early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). The tray and hotkey, text recognition and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness (which is why Windows 10 needs version 1703 or later) and looks up DLLs by name in System32 only, never next to the exe (not verified on a real machine yet). Checked with the release exe on Windows 11 (build 26300) at 125% with one monitor; Windows 10, other scales and several monitors are not verified (docs/limitations.md).
 
 ### Fixed
 
-- Windows: image copies now carry the cloud-sync exclusion and, with `clipboard_history = false` (and for the idle copies while you edit), the Win+V and clipboard-manager markers. Before, the image path set none of them.
-- Windows: automatic copies no longer overwrite something you copied in another app while editing; SnipFast follows the clipboard sequence number, skips the copy and says so in the status line.
-- Windows: a script that starts `snipfast --capture` with stderr redirected no longer waits on an error window.
+- Windows: image copies now carry the cloud-sync exclusion and, with `clipboard_history = false` (and for the idle copies while you edit), the Win+V and clipboard-manager markers. Before, the image path set none of them. Checked on Windows 11 at 125%: Win+V lists the first and final copy but not the idle copies, and with `clipboard_history = false` none of them. Cloud sync itself and third-party clipboard managers: not verified on a real machine yet.
+- Windows: automatic copies no longer overwrite something you copied in another app while editing; SnipFast follows the clipboard sequence number, skips the copy and says so in the status line (checked on Windows 11 at 125%, including the discard prompt).
+- Windows: a script that starts `snipfast --capture` with stderr redirected no longer waits on an error window (checked on Windows 11: exit code 2, no window).
 
 ### Changed
 
