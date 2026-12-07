@@ -18,13 +18,30 @@ unsafe extern "system" {
     safe fn SetProcessDpiAwarenessContext(value: isize) -> i32; // DPI_AWARENESS_CONTEXT is pointer-sized
     /// Plain values only; Windows checks the handle and fails for a window of another process.
     safe fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+    /// Returns the id of the thread that made the window (0 for no such window) and writes its process id.
+    safe fn GetWindowThreadProcessId(hwnd: isize, process_id: &mut u32) -> u32;
     /// Pointer arguments: called only from `hide_by_title`.
     fn FindWindowW(class: *const u16, title: *const u16) -> isize;
 }
 #[link(name = "dwmapi")]
 unsafe extern "system" {
-    /// `value` is a reference, so always valid; DWM checks `size` against the attribute and fails on a mismatch.
-    safe fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: &u32, size: u32) -> i32;
+    /// Pointer and size: called only from `dwm_set_u32`.
+    fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+}
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// Fills the struct (its `size` field must be set first); not subject to the manifest's version lie.
+    safe fn RtlGetVersion(info: &mut OsVersionInfo) -> i32;
+}
+/// OSVERSIONINFOW.
+#[repr(C)]
+struct OsVersionInfo {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    csd: [u16; 128],
 }
 const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
@@ -44,17 +61,42 @@ pub fn planted(dir: &Path, names: &[&'static str]) -> Option<&'static str> {
     })
 }
 
-/// Keep one of our own windows out of screen captures (WDA_EXCLUDEFROMCAPTURE: Windows 10 version 2004 and later; on
-/// an older Windows the call fails and nothing changes) and take away what Windows 11 draws around a window that leaks
-/// into a capture: the drop shadow (non-client rendering off), the rounded corners and the 1 px border colour. The
-/// DWM calls fail harmlessly on a Windows that lacks them. True once the window was found.
-fn hide_hwnd(hwnd: isize) -> bool {
-    // DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED; DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
-    // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE.
-    for (attribute, value) in [(2, 2), (33, 1), (34, 0xFFFF_FFFE)] {
-        let _ = DwmSetWindowAttribute(hwnd, attribute, &value, 4);
+/// One DWM window attribute that is a 32-bit value. The result is ignored: an attribute this Windows lacks fails.
+fn dwm_set_u32(hwnd: isize, attribute: u32, value: u32) {
+    // SAFETY: `&value` points to a live u32 for the whole call and the size passed is that of a u32; DWM checks the
+    // window handle and the attribute number itself and returns an error code for either being wrong.
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, size_of::<u32>() as u32) };
+}
+
+/// The Windows build number (19041 is version 2004), 0 if it cannot be read.
+fn build_number() -> u32 {
+    let mut v = OsVersionInfo {
+        size: size_of::<OsVersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        csd: [0; 128],
+    };
+    if RtlGetVersion(&mut v) == 0 {
+        v.build
+    } else {
+        0
     }
-    let _ = SetWindowDisplayAffinity(hwnd, 0x11);
+}
+
+/// Keep one of our own windows out of screen captures with WDA_EXCLUDEFROMCAPTURE, and take away what Windows 11 draws
+/// around a window that leaks into a capture: the drop shadow, the rounded corners and the 1 px border colour. The
+/// exclusion is only set from Windows 10 version 2004 (build 19041): before that the value is not known and Microsoft
+/// documents it as acting like WDA_MONITOR (the window black in captures; not verified), so older builds are left
+/// alone. The DWM attributes fail harmlessly on a Windows that lacks them. True once done.
+fn hide_hwnd(hwnd: isize) -> bool {
+    dwm_set_u32(hwnd, 2, 1); // DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED (1; ENABLED is 2)
+    dwm_set_u32(hwnd, 33, 1); // DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND (1)
+    dwm_set_u32(hwnd, 34, 0xFFFF_FFFE); // DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE
+    if build_number() >= 19041 {
+        let _ = SetWindowDisplayAffinity(hwnd, 0x11); // WDA_EXCLUDEFROMCAPTURE
+    }
     true
 }
 
@@ -67,15 +109,20 @@ pub fn hide_frame(frame: &impl winit::raw_window_handle::HasWindowHandle) -> boo
     }
 }
 
-/// An immediate viewport has no handle we can reach, so its window is found by its exact title (the caller gives
-/// every such window one of its own). A window of another process with the same title is refused by Windows.
-/// False while the window does not exist yet.
+/// An immediate viewport has no handle we can reach, so its window is found by its exact title. The caller puts this
+/// process's id in the title, and the window must belong to this process (another SnipFast could have a window with
+/// the same title): anything else counts as not found. False while the window does not exist yet.
 pub fn hide_by_title(title: &str) -> bool {
     let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     // SAFETY: a null class means any class; `wide` is NUL-terminated and lives past the call; FindWindowW returns 0 when
-    // there is no such window, and the handle is only passed to the value-only calls above, which Windows validates.
+    // there is no such window. The handle is only passed on to calls that take it by value and check it (Windows
+    // returns an error for a handle that is not a window).
     let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    hwnd != 0 && hide_hwnd(hwnd)
+    let mut owner = 0;
+    hwnd != 0
+        && GetWindowThreadProcessId(hwnd, &mut owner) != 0
+        && owner == std::process::id()
+        && hide_hwnd(hwnd)
 }
 
 /// std may already map INVALID_HANDLE_VALUE to null (not verified), so both count as no handle.

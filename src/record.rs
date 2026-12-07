@@ -1120,7 +1120,11 @@ fn ended(
     if bytes == 0 {
         return Err(match end {
             // A real error first: it says more than "too short".
-            Err(e) if e != GAVE_UP => format!("{e}. No file was kept"),
+            // A failure of the running recording: the file is gone. Refusals (they never get here) keep their text.
+            Err(e) if e.starts_with("Recording failed") => {
+                format!("{}. No file was kept", e.trim_end_matches('.'))
+            }
+            Err(e) if e != GAVE_UP => e,
             Err(_) => "The recorder did not finish in time and no video had arrived yet".into(),
             Ok(()) if stopped && up < NO_VIDEO_AFTER => "Recording too short".into(),
             Ok(()) => "No video arrived from the screen".into(),
@@ -1131,7 +1135,10 @@ fn ended(
         Err(e) if e == GAVE_UP => Ok(format!(
             "Saved {name}, but the recorder did not finish in time; the last second may be missing"
         )),
-        Err(e) => Err(format!("{e}. {name} keeps what was recorded before")),
+        Err(e) => Err(format!(
+            "{}. {name} keeps what was recorded before",
+            e.trim_end_matches('.')
+        )),
         Ok(()) if stopped => Ok(format!("Saved {name}")),
         Ok(()) => Ok(format!(
             "Recording stopped (the screen changed or was disconnected). Saved {name}"
@@ -1989,14 +1996,20 @@ mod tests {
             e(Ok(()), 0, 9, false),
             Err("No video arrived from the screen".into())
         );
+        let hr = "Recording failed (Windows 0x80004005)";
         assert_eq!(
-            e(Err("boom".into()), 0, 9, true),
-            Err("boom. No file was kept".into())
+            e(Err(hr.into()), 0, 9, true),
+            Err(format!("{hr}. No file was kept"))
         );
         // A real error wins over "too short".
         assert_eq!(
-            e(Err("boom".into()), 0, 0, true),
-            Err("boom. No file was kept".into())
+            e(Err(hr.into()), 0, 0, true),
+            Err(format!("{hr}. No file was kept"))
+        );
+        // Any other text (a refusal) is shown as it is, without a second full stop or a file remark.
+        assert_eq!(
+            e(Err("Needs the pack.".into()), 0, 9, true),
+            Err("Needs the pack.".into())
         );
         // The window gave up waiting before any frame: its own text, not "no video".
         for up in [0, 9] {
@@ -2007,7 +2020,7 @@ mod tests {
         }
         // An error after data was written keeps the file; the window gave up waiting: still saved.
         assert_eq!(
-            e(Err("boom".into()), 5, 9, true),
+            e(Err("boom.".into()), 5, 9, true),
             Err("boom. a.mp4 keeps what was recorded before".into())
         );
         assert_eq!(

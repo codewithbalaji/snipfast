@@ -49,8 +49,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateSinkWriterFromURL, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE,
     MFShutdown, MFStartup, MFTranscodeContainerType_FMPEG4, MFVideoFormat_H264,
     MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
-    MFVideoPrimaries_SMPTE170M, MFVideoTransFunc_709, MFVideoTransferMatrix_BT601,
-    MFVideoTransferMatrix_BT709, eAVEncH264VProfile_Main,
+    MFVideoTransFunc_709, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+    eAVEncH264VProfile_Main,
 };
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -401,13 +401,14 @@ fn build(
         out.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
         out.SetUINT64(&MF_MT_FRAME_RATE, pack(30, 1))?;
         out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
-        // Colour tags that match what the converter produced (see `is_hd`); limited range, BT.709 transfer curve.
-        let (primaries, matrix) = if is_hd(h) {
-            (MFVideoPrimaries_BT709.0, MFVideoTransferMatrix_BT709.0)
+        // Colour tags that match what the converter produced: the screen is sRGB (BT.709 primaries and curve) at any
+        // size, only the YUV matrix depends on the height (see `is_hd`); limited range.
+        let matrix = if is_hd(h) {
+            MFVideoTransferMatrix_BT709.0
         } else {
-            (MFVideoPrimaries_SMPTE170M.0, MFVideoTransferMatrix_BT601.0)
+            MFVideoTransferMatrix_BT601.0
         };
-        out.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries as u32)?;
+        out.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
         out.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
         out.SetUINT32(&MF_MT_YUV_MATRIX, matrix as u32)?;
         out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;

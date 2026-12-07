@@ -359,9 +359,10 @@ pub fn show_border(ctx: &Context, strips: &[PxRect], origin: (i32, i32)) {
             at(origin, s.x, s.y, ppp),
             vec2(s.w as f32 / ppp, s.h as f32 / ppp),
         );
-        // Windows finds the strip's window by this title (see below); Linux keeps the plain one.
+        // Windows finds the strip's window by this title, with this process's id so another SnipFast is never matched
+        // (see below); Linux keeps the plain one.
         let title = if cfg!(windows) {
-            format!("SnipFast border {i}")
+            format!("SnipFast border {i} {}", std::process::id())
         } else {
             "SnipFast".to_string()
         };
