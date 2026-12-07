@@ -1066,6 +1066,10 @@ fn job_for(
 
 /// The save dialog's title says what the file will hold, because the dialog opens after the sound choice.
 fn dialog_title(a: Audio) -> String {
+    // shortcut: no sound on Windows until 4b, so the title does not mention it
+    if cfg!(windows) {
+        return "Save recording".into();
+    }
     let s = |on: bool| if on { "ON" } else { "OFF" };
     format!(
         "Save recording (microphone {}, system sound {})",
@@ -1116,7 +1120,7 @@ fn ended(
     if bytes == 0 {
         return Err(match end {
             // A real error first: it says more than "too short".
-            Err(e) if e != GAVE_UP => e,
+            Err(e) if e != GAVE_UP => format!("{e}. No file was kept"),
             Err(_) => "The recorder did not finish in time and no video had arrived yet".into(),
             Ok(()) if stopped && up < NO_VIDEO_AFTER => "Recording too short".into(),
             Ok(()) => "No video arrived from the screen".into(),
@@ -1985,9 +1989,15 @@ mod tests {
             e(Ok(()), 0, 9, false),
             Err("No video arrived from the screen".into())
         );
-        assert_eq!(e(Err("boom".into()), 0, 9, true), Err("boom".into()));
+        assert_eq!(
+            e(Err("boom".into()), 0, 9, true),
+            Err("boom. No file was kept".into())
+        );
         // A real error wins over "too short".
-        assert_eq!(e(Err("boom".into()), 0, 0, true), Err("boom".into()));
+        assert_eq!(
+            e(Err("boom".into()), 0, 0, true),
+            Err("boom. No file was kept".into())
+        );
         // The window gave up waiting before any frame: its own text, not "no video".
         for up in [0, 9] {
             assert_eq!(
@@ -2127,6 +2137,13 @@ mod tests {
         assert!(matches!(step, Step::Armed) && probe.is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn save_dialog_title_has_no_sound_on_windows() {
+        assert_eq!(dialog_title(Audio::default()), "Save recording");
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn save_dialog_title_states_the_sound_choice() {
         assert_eq!(

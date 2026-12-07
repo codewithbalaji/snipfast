@@ -77,6 +77,10 @@ const PRELOAD: [PCWSTR; 3] = [w!("mfplat.dll"), w!("mfreadwrite.dll"), w!("d3d11
 
 const NO_SOUND: &str = "Sound recording on Windows is not there yet";
 const TOO_SMALL: &str = "The selected area is too small";
+const TOO_SMALL_REC: &str =
+    "This area is too small to record on Windows (at least 64 x 64 px); choose a larger area";
+/// Measured on one PC (Intel hardware encoder): 64 x 64 records, 48 x 48 and below fail in the encoder.
+const MIN_SIDE: u32 = 64;
 const TOO_BIG: &str = "This area is too large to record on Windows (at most 4096 x 2304 px or the same number of pixels); choose a smaller area";
 const NO_EXE: &str = "Recording failed (program folder)";
 const NO_MF: &str = "Recording needs Media Foundation, which Windows N leaves out: install the Media Feature Pack from Optional features in Settings, then try again.";
@@ -143,6 +147,11 @@ fn bitrate(w: u32, h: u32) -> u32 {
     u32::try_from(u64::from(w) * u64::from(h) * 3)
         .unwrap_or(u32::MAX)
         .max(1_000_000)
+}
+
+/// Both sides at least `MIN_SIDE`: smaller areas make the encoder fail (not verified on other GPUs).
+fn big_enough(w: u32, h: u32) -> bool {
+    w >= MIN_SIDE && h >= MIN_SIDE
 }
 
 /// The H.264 level 5.1/5.2 frame size (36864 macroblocks, the area of 4096 x 2304) and 4096 px a side. The encoder's own
@@ -538,6 +547,9 @@ fn open(job: &Job) -> R<Session> {
     }
     let bx = crop_box(job.rect, job.mon).ok_or(TOO_SMALL)?;
     let size = (bx[2] - bx[0], bx[3] - bx[1]);
+    if !big_enough(size.0, size.1) {
+        return Err(TOO_SMALL_REC.into());
+    }
     if !fits_encoder(size.0, size.1) {
         return Err(TOO_BIG.into());
     }
@@ -696,7 +708,10 @@ impl Session {
         res = res.and(if wrote { fin } else { Ok(()) });
         let Session { writer, path, .. } = self;
         drop(writer);
-        if !wrote {
+        // No frame, or a file that is still empty (the encoder failed before the first fragment): nothing was recorded,
+        // so no file is kept.
+        let empty = std::fs::metadata(&path).is_ok_and(|m| m.len() == 0);
+        if !wrote || empty {
             let _ = std::fs::remove_file(&path);
         }
         res
@@ -733,12 +748,12 @@ impl Recorder {
         self.end.clone()
     }
 
-    /// 0 until the first frame is written, then the file's size (at least 1).
+    /// 0 until the first frame is written, then the file's size (at least 1); 0 again if the file is gone.
     pub fn bytes(&self) -> u64 {
         if self.frames.load(Relaxed) == 0 {
             return 0;
         }
-        std::fs::metadata(&self.path).map_or(0, |m| m.len()).max(1)
+        std::fs::metadata(&self.path).map_or(0, |m| m.len().max(1))
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -861,6 +876,13 @@ mod tests {
         assert_eq!(bitrate(640, 360), 1_000_000);
         assert_eq!(bitrate(1920, 1080), 6_220_800);
         assert_eq!(bitrate(4096, 2304), 28_311_552);
+    }
+
+    #[test]
+    fn min_size_rules() {
+        assert!(big_enough(64, 64) && big_enough(1920, 1080) && big_enough(64, 4096));
+        assert!(!big_enough(62, 64) && !big_enough(64, 62) && !big_enough(48, 48));
+        assert!(!big_enough(20, 20) && !big_enough(2, 2) && !big_enough(0, 100));
     }
 
     #[test]
@@ -1134,10 +1156,6 @@ mod tests {
         std::fs::write(&f, b"").unwrap();
         assert_eq!(rec.bytes(), 1, "at least 1 once a frame was written");
         std::fs::remove_file(&f).unwrap();
-        assert_eq!(
-            rec.bytes(),
-            1,
-            "a frame was written, the size is just unknown"
-        );
+        assert_eq!(rec.bytes(), 0, "the file is gone");
     }
 }
