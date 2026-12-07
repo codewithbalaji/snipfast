@@ -1,3 +1,10 @@
+// Release builds on Windows are GUI-subsystem: no console window behind the editor. Debug and test builds keep the
+// console so `cargo run` and `cargo test` print as usual; the text commands attach the parent console (platform).
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod about;
 mod app;
 mod brand;
@@ -27,7 +34,6 @@ mod ui;
 pub const APP_ID: &str = "io.github.codewithbalaji.SnipFast";
 
 use eframe::egui;
-use std::io::IsTerminal;
 use std::process::ExitCode;
 
 /// Exit codes (plan section 6).
@@ -285,10 +291,19 @@ fn run_spawn(spawn: Option<app::Spawn>, what: &str) -> bool {
     true
 }
 
-/// stderr, plus an error window when stderr is not a terminal (started from a shortcut: nobody reads stderr).
+/// Nobody reads stderr. Windows: no stderr handle (Explorer, shortcut, Win+R; a script's redirect is a handle).
+/// Elsewhere: not a terminal (a desktop launch sends stderr to the journal).
+fn stderr_unread() -> bool {
+    #[cfg(windows)]
+    return platform::stderr_unread();
+    #[cfg(not(windows))]
+    !std::io::IsTerminal::is_terminal(&std::io::stderr())
+}
+
+/// stderr, plus an error window when nobody reads stderr (started from a shortcut).
 fn report(msg: &str) {
     eprintln!("snipfast: {msg}");
-    if !std::io::stderr().is_terminal() {
+    if stderr_unread() {
         show_error(msg);
     }
 }
@@ -515,9 +530,21 @@ fn run_home(args: Args, settings: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args().skip(1)) {
+    #[cfg(windows)]
+    platform::startup();
+    let cmd = parse_args(std::env::args().skip(1));
+    // GUI paths never attach. --help/--version started from Win+R stay silent (no console to show them in).
+    #[cfg(windows)]
+    if matches!(cmd, Err(_) | Ok(Cmd::Help | Cmd::Version | Cmd::Daemon)) {
+        platform::attach_console();
+    }
+    match cmd {
         Err(e) => {
             eprintln!("snipfast: {e}\n{USAGE}");
+            #[cfg(windows)]
+            if platform::stderr_unread() {
+                show_error(&e); // shortcut or Win+R with bad args; with a console attached this is skipped
+            }
             ExitCode::from(EXIT_USAGE)
         }
         Ok(Cmd::Help) => {

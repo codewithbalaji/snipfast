@@ -11,6 +11,8 @@ mod x11;
 
 #[cfg(target_os = "linux")]
 pub use wayland::{Cast, check_cursor_hidden, screencast};
+#[cfg(windows)]
+pub use windows::{attach_console, startup, stderr_unread};
 #[cfg(target_os = "linux")]
 pub use x11::monitors as x11_monitors;
 
