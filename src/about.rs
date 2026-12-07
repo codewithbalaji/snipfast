@@ -27,7 +27,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Cancel the crop"),
     ("Esc", "Cancel the selection (capture overlay)"),
 ];
-/// Only the Linux daemon registers a hotkey.
+/// Only the daemon registers a hotkey.
 const HOTKEY_ROW: &str = "Snip from anywhere (daemon hotkey)";
 
 fn id_shortcuts() -> Id {
@@ -38,7 +38,7 @@ fn id_copied() -> Id {
 }
 
 /// Shows the About dialog while `*open`. `open` is cleared when it is closed (X, Esc or a click outside).
-/// `hotkey` is the `hotkey` setting ("Super+Shift+S"; empty = none), listed on the shortcuts page on Linux.
+/// `hotkey` is the `hotkey` setting ("Super+Shift+S"; empty = none), listed on the shortcuts page.
 pub fn show(ctx: &Context, open: &mut bool, hotkey: &str) {
     if !*open {
         return;
@@ -192,9 +192,9 @@ fn shortcuts_page(ui: &mut Ui, p: &Palette, hotkey: &str) {
         ui.close();
     }
     ui.add_space(10.0);
-    // Linux only (the daemon registers it). `hint_keys` gives Ctrl+N (already listed) when there is no hotkey.
+    // The daemon registers it. `hint_keys` gives Ctrl+N (already listed) when there is no hotkey.
     let parts = crate::home::hint_keys(hotkey);
-    let hotkey = (cfg!(target_os = "linux") && parts != ["Ctrl", "N"])
+    let hotkey = (parts != ["Ctrl", "N"])
         .then(|| (parts.join("+"), HOTKEY_ROW))
         .into_iter();
     egui::Grid::new("about-shortcut-grid")

@@ -232,7 +232,7 @@ pub fn ui(
                 );
             }
         });
-    crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
+    crate::about::show(&ctx, &mut st.about, &cfg.hotkey);
     settings_card(st, &ctx);
     #[cfg(target_os = "linux")]
     perm_card(st, &ctx, wayland_backend, handing_off);
