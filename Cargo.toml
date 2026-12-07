@@ -46,3 +46,5 @@ smithay-client-toolkit = { version = "0.19", default-features = false }
 xcap = "0.9"
 # Same version arboard pulls in; one-session image copy with clipboard exclusions, and the clipboard sequence number.
 clipboard-win = "5.5"
+# Already in the tree through xcap; only adds the in-process Windows OCR API (no new crate).
+windows = { version = "0.62", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }

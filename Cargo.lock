@@ -3363,6 +3363,7 @@ dependencies = [
  "smithay-client-toolkit 0.19.2",
  "tiny-skia",
  "toml",
+ "windows",
  "winit",
  "x11rb",
  "xcap",
