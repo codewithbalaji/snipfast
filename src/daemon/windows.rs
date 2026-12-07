@@ -4,7 +4,7 @@
 //! SENT to their windows run inside `GetMessageW`, never through our loop. A program on this desktop at our integrity
 //! level (or higher) can send forged ones and crash the daemon or corrupt its memory (accepted, docs/privacy.md). Programs at a lower
 //! integrity level are blocked by UIPI (not tested).
-use super::{Action, Hotkey, Msg, NEW, TRAY_DELAYS, TRAY_MODES};
+use super::{Action, Hotkey, Msg, NEW, RECORD, TRAY_DELAYS, TRAY_MODES};
 use crate::{brand, config, home};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -89,8 +89,8 @@ pub fn allow_foreground(pid: u32) {
 
 type Table = Vec<(MenuId, Action)>;
 
-/// The tray menu: same order and labels as the Linux one, Record screen greyed. The table maps each item to its action;
-/// Quit is separate.
+/// The tray menu: same order and labels as the Linux one. The table maps each item to its action; Quit is separate.
+/// Record screen only opens the area picker (a recording still needs the drag, the save dialog and Start).
 /// S-TRAY: every item can be fired by a forged WM_COMMAND, disabled or not (muda does not check `enabled`), so an item
 /// may only send a typed Action that is safe to fire without the menu. Only `PredefinedMenuItem::separator()` is
 /// allowed: other predefined items (Copy, Paste, Undo...) send keys into the foreground app.
@@ -115,7 +115,7 @@ fn menu() -> Option<(Menu, Table, MenuId)> {
     }
     let open = item("Open SnipFast", Action::Home);
     let settings = item("Settings\u{2026}", Action::Settings);
-    let record = MenuItem::new("Record screen", false, None); // not in the table: nothing to start until WIN-4
+    let record = item("Record screen", RECORD);
     let quit = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
     menu.append_items(&[
@@ -303,8 +303,8 @@ mod tests {
         }
         assert_eq!(lines, TRAY_MENU);
         let record = ids.iter().find(|i| i.0 == "Record screen").unwrap();
-        assert!(!record.2, "Record screen is greyed");
-        assert!(table.iter().all(|(id, _)| *id != record.1 && *id != quit));
+        assert!(record.2, "Record screen is enabled");
+        assert!(table.iter().all(|(id, _)| *id != quit));
         let actions: Vec<Action> = table.iter().map(|t| t.1).collect();
         assert_eq!(
             actions,
@@ -317,9 +317,9 @@ mod tests {
                 Action::Snip(None, 10),
                 Action::Home,
                 Action::Settings,
+                crate::daemon::RECORD,
             ]
         );
-        assert!(!actions.contains(&crate::daemon::RECORD));
     }
 
     #[test]

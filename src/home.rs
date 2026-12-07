@@ -8,8 +8,6 @@ use eframe::egui::{self, Key, Layout, Modifiers};
 /// Tooltip on every Window choice on Wayland: what GNOME's own screenshot tool does besides handing us the image.
 pub const WAYLAND_WINDOW_NOTE: &str = "GNOME's screenshot tool takes this snip. It also copies it to the clipboard (clipboard history can see it), saves a PNG that SnipFast deletes (kept if you deny Share), adds a Recent files entry and shows a notification.";
 
-const NO_VIDEO_TIP: &str = "Screen recording is coming soon on Windows";
-
 pub struct HomeState {
     pub mode: Mode,
     pub delay: u32,
@@ -121,12 +119,10 @@ pub fn new_controls(
     }
     .clicked();
     ui.add_space(ui::GAP);
-    let video_ok = cfg!(target_os = "linux");
     let mut sel = usize::from(*mode == Mode::Video);
-    let video_tip = if video_ok { "Record" } else { NO_VIDEO_TIP };
     if ui::segmented(
         ui,
-        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, video_tip, video_ok)],
+        &[(ui::CAMERA, "Snip", true), (ui::VIDEO, "Record", true)],
         &mut sel,
     ) {
         // Back to camera resets the shape to Rectangle instead of remembering it.

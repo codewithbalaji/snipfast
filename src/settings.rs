@@ -19,7 +19,6 @@ enum Section {
     Appearance,
     Snipping,
     Privacy,
-    #[cfg(target_os = "linux")]
     Video,
 }
 
@@ -247,18 +246,20 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
             }
         });
     }
-    #[cfg(target_os = "linux")]
     ui.add_enabled_ui(st.banner.is_none(), |ui| {
         header(ui, p, "VIDEO");
         let mut v = cur.record_cursor;
         if ui::switch(ui, &mut v, "Show the mouse cursor").changed() {
             out = apply(st, Section::Video, |c| c.record_cursor = v);
         }
-        caption(
-            ui,
-            p,
-            "Microphone and system sound are chosen on the bar each time.",
-        );
+        // shortcut: no sound on Windows until 4b
+        if cfg!(target_os = "linux") {
+            caption(
+                ui,
+                p,
+                "Microphone and system sound are chosen on the bar each time.",
+            );
+        }
         inline_error(ui, st, Section::Video);
     });
     out
@@ -283,10 +284,6 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config
                 Mode::Video,
             ] {
                 if m == Mode::Window && !crate::window_allowed(cur) {
-                    continue;
-                }
-                // shortcut: no recording on Windows yet; delete this line when it lands
-                if m == Mode::Video && !cfg!(target_os = "linux") {
                     continue;
                 }
                 let mut r = ui::menu_item(ui, None, mode_label(m), shown == m);

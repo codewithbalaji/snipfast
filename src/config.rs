@@ -56,8 +56,7 @@ pub struct Config {
     pub default_mode: crate::Mode,
     /// Light, dark or follow the desktop.
     pub theme: ThemePref,
-    /// Linux: draw the mouse cursor into recordings.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Draw the mouse cursor into recordings.
     pub record_cursor: bool,
     /// Set by `load` when an existing file could not be used; shown in the editor status.
     #[serde(skip)]

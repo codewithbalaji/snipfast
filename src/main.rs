@@ -51,7 +51,7 @@ pub enum Mode {
     Window,
     Free,
     Full,
-    /// Screen recording (Linux): drag an area or press Full, then Start.
+    /// Screen recording: drag an area or press Full, then Start.
     Video,
 }
 
@@ -163,8 +163,6 @@ fn window_ok(clipboard_history: bool, wayland: bool) -> bool {
 pub fn window_allowed(cfg: &config::Config) -> bool {
     window_ok(cfg.clipboard_history, platform::wayland())
 }
-
-const NO_VIDEO: &str = "Video recording is coming soon on Windows";
 
 /// Video runs as an X11 client (XWayland on a Wayland session): only X11 windows can be placed, stay on top and be
 /// click-through on GNOME. The recording itself still uses the portal on Wayland.
@@ -343,10 +341,6 @@ fn show_error(msg: &str) {
 
 /// Minimal orchestration (capture -> overlay/editor -> exit code).
 fn run_capture(args: Args) -> ExitCode {
-    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
-        report(NO_VIDEO);
-        return ExitCode::from(EXIT_USAGE);
-    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
@@ -487,10 +481,6 @@ fn run_capture(args: Args) -> ExitCode {
 /// The main window (screen-1): New starts `snipfast --capture ... --return` and this process ends. `settings`: open
 /// with the Settings card (`--settings`).
 fn run_home(args: Args, settings: bool) -> ExitCode {
-    if args.mode == Mode::Video && !cfg!(target_os = "linux") {
-        report(NO_VIDEO);
-        return ExitCode::from(EXIT_USAGE);
-    }
     let cfg = config::load();
     if args.mode == Mode::Window && !window_allowed(&cfg) {
         report(WINDOW_REFUSED);
