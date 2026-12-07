@@ -5,6 +5,7 @@
 use super::CaptureError;
 use crate::shot::{self, PxRect, Shot, clamp_rect, stitch};
 use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::path::Path;
 use xcap::{Monitor, Window};
 
 #[link(name = "kernel32")]
@@ -24,6 +25,15 @@ pub fn startup() {
     let _ = SetDefaultDllDirectories(0x800); // LOAD_LIBRARY_SEARCH_SYSTEM32
     // Physical px for xcap by contract, not only by its current internals; winit's later call then fails harmlessly.
     let _ = SetProcessDpiAwarenessContext(-4); // PER_MONITOR_AWARE_V2
+}
+
+/// First of `names` present in `dir`. Only NotFound means absent: any other error (access denied, ...) fails
+/// closed. symlink_metadata: broken links count too; names are case-insensitive on Windows.
+#[allow(dead_code)] // first caller: winrec.rs (feat(record) commit)
+pub fn planted(dir: &Path, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().copied().find(|n| {
+        !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// std may already map INVALID_HANDLE_VALUE to null (not verified), so both count as no handle.
@@ -107,4 +117,29 @@ fn window_rects(origin: (i64, i64), img: (u32, u32)) -> Vec<PxRect> {
             clamp_rect(x, y, w.width().ok()?.into(), w.height().ok()?.into(), img)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planted_dll_found() {
+        let dir = std::env::temp_dir().join(format!("snipfast-planted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = ["Windows.Media.dll", "Windows.dll"];
+        assert_eq!(planted(&dir, &names), None);
+        let f = dir.join("windows.media.dll"); // lower case: NTFS is case-insensitive
+        std::fs::write(&f, b"").unwrap();
+        let found = planted(&dir, &names);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, Some("Windows.Media.dll"));
+    }
+
+    #[test]
+    fn planted_check_treats_only_not_found_as_absent() {
+        // A folder that does not exist: NotFound for every name, so none is "planted".
+        let missing = std::env::temp_dir().join(format!("snipfast-none-{}", std::process::id()));
+        assert_eq!(planted(&missing, &["Windows.dll"]), None);
+    }
 }
