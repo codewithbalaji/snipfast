@@ -23,7 +23,7 @@ cargo build --release
 ./target/release/snipfast --daemon                 # tray icon and global hotkey
 ```
 
-On Windows a debug build's daemon shares the console it was started from (Ctrl+C there ends it).
+On Windows a debug build's daemon shares the console it was started from (Ctrl+C there ends it). On Windows the main window starts a daemon from the same exe; choose Quit in its tray menu before rebuilding (Windows locks a running exe).
 
 Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
 
