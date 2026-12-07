@@ -3404,6 +3404,7 @@ dependencies = [
  "tiny-skia",
  "toml",
  "tray-icon",
+ "windows",
  "winit",
  "x11rb",
  "xcap",
