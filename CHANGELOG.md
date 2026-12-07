@@ -4,6 +4,8 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-07
+
 ### Added
 
 - **Richer tray menu** (Linux): New snip, Snip > Rectangle / Freeform, Delayed snip > 3 / 5 / 10 seconds, Record screen, Open SnipFast, Settings… and Quit. A left click still starts New snip. The menu only starts SnipFast with fixed arguments; it never reads or writes the config. Window and Full screen are left out on purpose (docs/privacy.md). Submenus and click behaviour on GNOME are not checked yet.
@@ -87,7 +89,8 @@ These milestones were development steps before the first release, moved here fro
 - **Milestone 4:** `--daemon` with tray icon and global hotkey (Linux).
 - **Milestones 1 to 3:** the main window, rectangle, window, freeform and full-desktop snips, the overlay over all monitors, and the annotation editor with Copy and Save.
 
-[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/codewithbalaji/snipfast/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/codewithbalaji/snipfast/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/codewithbalaji/snipfast/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/codewithbalaji/snipfast/releases/tag/v0.1.0
