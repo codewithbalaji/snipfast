@@ -22,6 +22,8 @@ const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 pub fn startup() {
     // Later LoadLibrary("x.dll") by bare name searches System32 only, never the exe's folder (planted DLLs).
     let _ = SetDefaultDllDirectories(0x800); // LOAD_LIBRARY_SEARCH_SYSTEM32
+    // Never widen to LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000): it adds the exe's folder; ocr.rs guards windows-core's
+    // reg-free fallback, which already uses it.
     // Physical px for xcap by contract, not only by its current internals; winit's later call then fails harmlessly.
     let _ = SetProcessDpiAwarenessContext(-4); // PER_MONITOR_AWARE_V2
 }
