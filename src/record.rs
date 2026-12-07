@@ -1,62 +1,88 @@
-//! Screen and region recording (M6, Linux). The system `gst-launch-1.0` runs as a hardened child (same pattern as the
+//! Screen and region recording: the bar (this file, shared) and the recorder behind it. On Windows that recorder
+//! lives in src/winrec.rs (in-process). The rest of this doc and everything marked Linux is the Linux recorder (M6): the
+//! system `gst-launch-1.0` runs as a hardened child (same pattern as the
 //! M5 tesseract call): SnipFast does the ScreenCast portal itself, hands the child the PipeWire remote on stdin and the
 //! MP4 file on stdout, and never links GStreamer. A recorder thread spawns the child under `setpriv --pdeathsig INT`
 //! and parks, so any end of SnipFast (even SIGKILL) makes the kernel SIGINT the child, which then finishes the file.
 //! The output path, restore token and node id are never logged (S15) and the path never reaches GStreamer (S13).
+#[cfg(target_os = "linux")]
 use crate::child;
+#[cfg(target_os = "linux")]
 use crate::daemon::{private_dir, valid_token};
 use crate::recbar::{self, Geo};
 use crate::shot::{MonRect, PxRect};
 use crate::ui;
 use eframe::egui::{self, ViewportCommand as VC};
+#[cfg(target_os = "linux")]
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::fs::{File, OpenOptions};
+#[cfg(target_os = "linux")]
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, mpsc};
+#[cfg(target_os = "linux")]
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 const NO_X264: &str =
     "Recording needs the x264 encoder: sudo apt install gstreamer1.0-plugins-ugly";
 /// Measured cheapest (build-m6.md): ultrafast on one thread, about a quarter of the encoder CPU of veryfast on two.
 /// S2 (pending): `superfast` is variant D if the scrolling-text recording shows blocking.
+#[cfg(target_os = "linux")]
 const ENCODER: &str = "x264enc speed-preset=ultrafast tune=zerolatency threads=1 key-int-max=60 pass=qual quantizer=21";
 // The Wayland source head, one piece per S2 variant so the winner is a one-line switch. Now variant B: exactly what
 // GNOME's own recorder does (no videorate; mutter itself sends at most 30 fps), a plain queue before the encoder.
 // A (old M6): PW_PROPS without do-timestamp/resend-last, PW_RATE = "video/x-raw ! videorate drop-only=true max-rate=30"
 // (and add `videorate` to the element check), PW_CONVERT = "videoconvert". B2: QUEUE = "queue max-size-buffers=2
 // leaky=downstream". C: add `always-copy=true` to PW_PROPS.
+#[cfg(target_os = "linux")]
 const PW_PROPS: &str = "do-timestamp=true resend-last=true keepalive-time=1000 on-disconnect=eos";
+#[cfg(target_os = "linux")]
 const PW_RATE: &str = "video/x-raw,max-framerate=30/1";
+#[cfg(target_os = "linux")]
 const PW_CONVERT: &str = "videoconvert chroma-mode=none dither=none matrix-mode=output-only";
+#[cfg(target_os = "linux")]
 const QUEUE: &str = "queue";
+#[cfg(target_os = "linux")]
 const INSTALL: &str = "Recording needs: sudo apt install gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly";
 pub const CANCELLED: &str = "Recording cancelled";
+#[cfg(target_os = "linux")]
 const NO_RUNTIME: &str =
     "Sound needs XDG_RUNTIME_DIR to be a private folder owned by you (mode 0700)";
+#[cfg(target_os = "linux")]
 const MISMATCH: &str = "Share the screen that has the selected area, then try again";
 /// `gst-inspect-1.0` without arguments prints about 67 KB.
+#[cfg(target_os = "linux")]
 const LISTING_MAX: usize = 256 << 10;
+#[cfg(target_os = "linux")]
 const LISTING_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stop stays disabled until the file has its first byte or this long has passed: a SIGINT before the pipeline
 /// runs makes gst-launch exit 2 with an empty file (spike).
 const STOP_AFTER: Duration = Duration::from_secs(1);
 /// Still 0 bytes this long after the start: no video is coming (a missing PipeWire remote hangs silently).
 const NO_VIDEO_AFTER: Duration = Duration::from_secs(5);
-const FINISH_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const FINISH_WAIT: Duration = Duration::from_secs(5);
+#[cfg(target_os = "linux")]
 const TOKEN_MAX: u64 = 4096;
 /// Backstop if SnipFast dies: pipewiresrc counts source buffers (about 4 h at 60 Hz, longer on a still screen), ximagesrc
 /// is 4 h at 30 fps. The live limit is `MAX_RECORDING`.
 const MAX_RECORDING: Duration = Duration::from_secs(4 * 3600);
+#[cfg(target_os = "linux")]
 const PW_BUFFERS: u32 = 864_000;
+#[cfg(target_os = "linux")]
 const X11_BUFFERS: u32 = 432_000;
 /// pulsesrc buffers are `latency-time` long (set to 10 ms below), so this is 4 h. The portal's session is the live
 /// limit; this is the backstop that ends the audio branch (mp4mux only finishes when every pad has ended) if SnipFast dies.
 /// The server may enlarge the segment (`actual-latency-time`, logged by the S3 probe): not verified, resize after S3.
+#[cfg(target_os = "linux")]
 const AUDIO_BUFFERS: u32 = 1_440_000;
 /// Gap between the bar and the recorded area, in X px.
 const BAR_GAP: u32 = 8;
@@ -69,12 +95,13 @@ pub struct Audio {
 }
 
 impl Audio {
-    fn any(self) -> bool {
+    pub(crate) fn any(self) -> bool {
         self.mic || self.sys
     }
 }
 
 /// Where the frames come from. `Wayland.node` is filled in after the portal answers.
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq)]
 pub enum Source {
     Wayland {
@@ -85,6 +112,7 @@ pub enum Source {
     Test,
 }
 
+#[cfg(target_os = "linux")]
 impl Source {
     /// The one the running session needs.
     pub fn for_session() -> Self {
@@ -109,6 +137,7 @@ impl Source {
 
 /// `gst-inspect-1.0` lists `<plugin>:  <element>: <description>`: only an exact element name counts, so the plugin
 /// name `x264` is not the element `x264enc`.
+#[cfg(target_os = "linux")]
 fn has_element(listing: &str, name: &str) -> bool {
     listing.lines().any(|l| {
         l.split_once(':')
@@ -124,7 +153,7 @@ fn even(v: u32) -> Option<u32> {
 
 /// `[left, top, right, bottom]` crop of `rect` out of a frame the size of `mon` (checked math, None if `rect` is not
 /// inside `mon` or is under 2 px). The size is floored to even.
-fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
+pub(crate) fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
     let (l, t) = (rect.x.checked_sub(mon.x)?, rect.y.checked_sub(mon.y)?);
     let (w, h) = (even(rect.w)?, even(rect.h)?);
     let r = mon.w.checked_sub(l.checked_add(w)?)?;
@@ -135,6 +164,7 @@ fn crop_for_stream(rect: PxRect, mon: MonRect) -> Option<[u32; 4]> {
 /// The audio chains (empty if both are off), each ending in `mux.`; they come before the video chain in the
 /// gst-launch line and refer forward to `mux` and `mix`. pulsesrc takes the Settings defaults through fixed device
 /// literals (S13): no device name from the user or the server reaches argv.
+#[cfg(target_os = "linux")]
 fn audio_branch(src: Source, a: Audio) -> String {
     const CONV: &str =
         "audio/x-raw ! queue ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2";
@@ -162,6 +192,7 @@ fn audio_branch(src: Source, a: Audio) -> String {
 }
 
 /// Elements the pipeline needs, besides x264enc (own message) and `queue` (core GStreamer).
+#[cfg(target_os = "linux")]
 fn needed_elements(src: Source, a: Audio) -> Vec<&'static str> {
     let mut v = vec![
         src.element(),
@@ -193,6 +224,7 @@ fn needed_elements(src: Source, a: Audio) -> Vec<&'static str> {
 
 /// The gst-launch arguments after `-q -e`. Every token is a fixed word or a number we computed: no user string
 /// (S13), none starts with `-`. None = degenerate area.
+#[cfg(target_os = "linux")]
 fn pipeline(
     src: Source,
     rect: PxRect,
@@ -256,6 +288,7 @@ fn pipeline(
 
 /// The portal reports the stream size in compositor-logical px, optional and rounded, so only the aspect ratio can
 /// be compared with the monitor in screenshot px (1 % tolerance). `position_matches` adds the position.
+#[cfg(target_os = "linux")]
 fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
     let (sw, sh) = (i64::from(stream.0), i64::from(stream.1));
     let (mw, mh) = (i64::from(mon.w), i64::from(mon.h));
@@ -267,6 +300,7 @@ fn aspect_matches(stream: (i32, i32), mon: MonRect) -> bool {
 }
 
 /// Is the portal's stream the monitor we cut from?
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shared {
     Yes,
@@ -280,6 +314,7 @@ enum Shared {
 /// scale `mon.w / size.w` must land within 2 px of it; a mixed-scale layout can fail that check, which refuses (fails
 /// closed), and a logical origin that is not the top-left corner is not verified either. Without a position only the
 /// aspect is known: that is `Yes` only if no other monitor has the same aspect.
+#[cfg(target_os = "linux")]
 fn position_matches(
     pos: Option<(i32, i32)>,
     size: (i32, i32),
@@ -306,6 +341,7 @@ fn position_matches(
     }
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Next {
     /// Record and keep the restore token.
@@ -317,6 +353,7 @@ enum Next {
     Refuse,
 }
 
+#[cfg(target_os = "linux")]
 fn next_step(check: Shared, token_used: bool) -> Next {
     match (check, token_used) {
         (Shared::Yes, _) => Next::Store,
@@ -354,6 +391,7 @@ pub fn bar_place(area: PxRect, mon: MonRect, bar: (u32, u32)) -> (u32, u32, bool
 /// The child's only environment variable when audio is on: libpulse finds `pulse/native` through it. Absolute, a
 /// directory, ours and closed to group and others, else None (the caller refuses audio). Same rule as the daemon's
 /// private `runtime_dir_ok`.
+#[cfg(target_os = "linux")]
 fn audio_env(rt: Option<OsString>, uid: u32) -> Option<(&'static str, OsString)> {
     rt.filter(|d| {
         let d = Path::new(d);
@@ -392,6 +430,7 @@ fn fmt_elapsed(d: Duration) -> String {
 }
 
 /// X11 child environment: DISPLAY, and the auth file (XAUTHORITY if absolute, else HOME for `~/.Xauthority`).
+#[cfg(target_os = "linux")]
 fn x11_env(
     display: Option<OsString>,
     xauth: Option<OsString>,
@@ -408,6 +447,7 @@ fn x11_env(
 }
 
 /// What the window says when the child has exited. `stopped`: we asked it to stop.
+#[cfg(target_os = "linux")]
 fn outcome(
     status: ExitStatus,
     bytes: u64,
@@ -445,6 +485,7 @@ fn outcome(
 // ---- restore token (S4) ----------------------------------------------------------------------------------------
 
 /// `<state>/snipfast`: an absolute `$XDG_STATE_HOME`, else `$HOME/.local/state`.
+#[cfg(target_os = "linux")]
 pub(crate) fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     let base = crate::config::abs(state)
         .or_else(|| crate::config::abs(home).map(|h| h.join(".local/state")))?;
@@ -452,6 +493,7 @@ pub(crate) fn snip_state_dir(state: Option<OsString>, home: Option<OsString>) ->
 }
 
 /// `<state>/snipfast/screencast-<i>.token`: a restore token grants one monitor, so each monitor has its own file.
+#[cfg(target_os = "linux")]
 fn token_path(
     state: Option<OsString>,
     home: Option<OsString>,
@@ -461,10 +503,12 @@ fn token_path(
 }
 
 /// The pre-M6.1 single token: it may name any monitor, so it is never used again and is deleted.
+#[cfg(target_os = "linux")]
 fn old_token_path(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     Some(snip_state_dir(state, home)?.join("screencast.token"))
 }
 
+#[cfg(target_os = "linux")]
 fn env_token_path(mon_index: usize) -> Option<PathBuf> {
     token_path(
         std::env::var_os("XDG_STATE_HOME"),
@@ -473,6 +517,7 @@ fn env_token_path(mon_index: usize) -> Option<PathBuf> {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn capture_msg(e: crate::platform::CaptureError) -> String {
     use crate::platform::CaptureError;
     match e {
@@ -482,6 +527,7 @@ fn capture_msg(e: crate::platform::CaptureError) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
     if let Some(p) = old_token_path(state, home) {
         let _ = fs::remove_file(p); // a symlink is removed itself, never its target
@@ -489,12 +535,14 @@ fn remove_old_token(state: Option<OsString>, home: Option<OsString>) {
 }
 
 /// The saved restore token, only if the file is ours, private, small and plain ASCII. Anything else is deleted.
+#[cfg(target_os = "linux")]
 fn read_token(p: &Path) -> Option<String> {
     read_private(p, TOKEN_MAX, valid_token)
 }
 
 /// Text of a file that is ours, private (no group/other bits), at most `cap` bytes, ASCII graphic only, and that
 /// `valid` accepts. Anything else is deleted and gives None. Shared with the onboarding marker (S-MARKER).
+#[cfg(target_os = "linux")]
 pub(crate) fn read_private(
     p: &Path,
     cap: u64,
@@ -523,11 +571,13 @@ pub(crate) fn read_private(
     text
 }
 
+#[cfg(target_os = "linux")]
 fn write_token(p: &Path, t: &str) -> io::Result<()> {
     write_private(p, t)
 }
 
 /// Folder 0700 (must then pass `private_dir`), temp file 0600 with `create_new`, sync, rename.
+#[cfg(target_os = "linux")]
 pub(crate) fn write_private(p: &Path, t: &str) -> io::Result<()> {
     use io::Write;
     let dir = p
@@ -564,6 +614,7 @@ pub(crate) fn write_private(p: &Path, t: &str) -> io::Result<()> {
 /// Absent or a regular file (not a symlink, FIFO or device). A new file (always, if `appended`) is made with
 /// `create_new` (O_EXCL: refuses a symlink planted meanwhile), 0644 minus umask. An existing file must be the one
 /// just checked and ours, and keeps its mode (the dialog already confirmed the overwrite); it is truncated only then.
+#[cfg(target_os = "linux")]
 fn open_output(path: &Path, appended: bool) -> Result<File, String> {
     let checked = match fs::symlink_metadata(path) {
         Ok(m) if !m.is_file() => return Err("The output path is not a regular file".into()),
@@ -587,6 +638,7 @@ fn open_output(path: &Path, appended: bool) -> Result<File, String> {
 }
 
 /// Deletes `path` only if our handle says 0 bytes and the path still names that same file (dev, ino).
+#[cfg(target_os = "linux")]
 fn empty_cleanup(out: &File, path: &Path) {
     let (Ok(mine), Ok(now)) = (out.metadata(), fs::symlink_metadata(path)) else {
         return;
@@ -600,6 +652,7 @@ fn empty_cleanup(out: &File, path: &Path) {
 
 /// A running recording. Dropping it stops the child (SIGINT through the recorder thread), waits for the file, then
 /// closes the portal session.
+#[cfg(target_os = "linux")]
 pub struct Recorder {
     child: Child,
     /// Our CLOEXEC handle on the output: size without the path, and the `empty_cleanup` identity check.
@@ -611,6 +664,7 @@ pub struct Recorder {
     exit: Option<ExitStatus>,
 }
 
+#[cfg(target_os = "linux")]
 impl Recorder {
     /// Ask the child to finish: dropping the sender ends the recorder thread, and the kernel SIGINTs the child.
     pub fn stop(&mut self) {
@@ -651,6 +705,7 @@ impl Recorder {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop = None;
@@ -671,21 +726,23 @@ impl Drop for Recorder {
     }
 }
 
-struct Job {
+pub(crate) struct Job {
+    #[cfg(target_os = "linux")]
     src: Source,
-    rect: PxRect,
-    mon: MonRect,
-    path: PathBuf,
+    pub(crate) rect: PxRect,
+    pub(crate) mon: MonRect,
+    pub(crate) path: PathBuf,
     /// ".mp4" was appended to the typed name: the file must not exist yet.
-    appended: bool,
-    audio: Audio,
+    pub(crate) appended: bool,
+    pub(crate) audio: Audio,
     /// Draw the mouse cursor into the video (Settings > Show the mouse cursor).
-    cursor: bool,
-    cancel: Arc<AtomicBool>,
+    pub(crate) cursor: bool,
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 /// Polls `/proc/<pid>/exe` until it is the trusted gst-launch. The recorder thread must not end (and a stop must
 /// not be honoured) before setpriv has run its `prctl` and exec'd: until then the child has no pdeathsig.
+#[cfg(target_os = "linux")]
 fn wait_exec(child: &mut Child, want: &Path) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(1) {
@@ -701,6 +758,7 @@ fn wait_exec(child: &mut Child, want: &Path) -> bool {
 }
 
 /// Everything before the child exists, then the spawn. Runs on the recorder thread.
+#[cfg(target_os = "linux")]
 fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
     // 1. Executables and elements, before any portal call (no remote fd exists yet).
     let uid = child::my_uid().ok_or(INSTALL)?;
@@ -831,6 +889,7 @@ fn launch(job: &Job) -> Result<(Recorder, mpsc::Receiver<()>), String> {
 
 /// The recorder thread: it is the pdeathsig parent of the child, so it spawns and then parks until the UI drops the
 /// stop sender (or SnipFast dies). Returning ends the thread and the kernel sends SIGINT.
+#[cfg(target_os = "linux")]
 fn run_job(job: Job, tx: mpsc::Sender<Result<Recorder, String>>) {
     match launch(&job) {
         Ok((rec, stop_rx)) => match tx.send(Ok(rec)) {
@@ -849,6 +908,7 @@ fn run_job(job: Job, tx: mpsc::Sender<Result<Recorder, String>>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn start_job(job: Job) -> mpsc::Receiver<Result<Recorder, String>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || run_job(job, tx));
@@ -918,14 +978,18 @@ impl RecState {
     /// Wayland with the cursor off: ask the portal now (on a thread), so a desktop that cannot hide the cursor is
     /// refused in the bar before Start and the save dialog. `launch` checks again. Never called by tests (no bus).
     pub fn probe_cursor(&mut self) {
-        if self.cursor || !matches!(Source::for_session(), Source::Wayland { .. }) {
-            return;
+        // Windows has nothing to ask: its capture refuses the setting at Start (winrec.rs).
+        #[cfg(target_os = "linux")]
+        {
+            if self.cursor || !matches!(Source::for_session(), Source::Wayland { .. }) {
+                return;
+            }
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = tx.send(crate::platform::check_cursor_hidden().map_err(capture_msg));
+            });
+            self.probe = Some(rx);
         }
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = tx.send(crate::platform::check_cursor_hidden().map_err(capture_msg));
-        });
-        self.probe = Some(rx);
     }
 
     /// 0 saved, 3 failed, 1 anything else (cancelled before a recording ended).
@@ -981,6 +1045,7 @@ fn job_for(
     cancel: Arc<AtomicBool>,
 ) -> Job {
     Job {
+        #[cfg(target_os = "linux")]
         src: Source::for_session(),
         rect: geo.rect,
         mon: geo.mon,
@@ -1007,6 +1072,7 @@ fn file_name(p: &Path) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn finish(rec: &mut Recorder, status: ExitStatus, stopped: bool) -> Result<String, String> {
     outcome(
         status,
@@ -1332,7 +1398,9 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
     use std::os::unix::process::ExitStatusExt;
 
     fn r(x: u32, y: u32, w: u32, h: u32) -> PxRect {
@@ -1342,6 +1410,7 @@ mod tests {
         MonRect { x, y, w, h }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn has_element_matches_exact_names() {
         let l = "x264:  x264enc: x264enc\npipewire:  pipewiresrc: Source/Video\nTotal count: 2 plugins\n";
@@ -1392,30 +1461,36 @@ mod tests {
         assert_eq!(crop_for_stream(r(0, 0, 4, 4), m(u32::MAX, 0, 4, 4)), None);
     }
 
+    #[cfg(target_os = "linux")]
     const NO_AUDIO: Audio = Audio {
         mic: false,
         sys: false,
     };
+    #[cfg(target_os = "linux")]
     const MIC: Audio = Audio {
         mic: true,
         sys: false,
     };
+    #[cfg(target_os = "linux")]
     const SYS: Audio = Audio {
         mic: false,
         sys: true,
     };
+    #[cfg(target_os = "linux")]
     const BOTH: Audio = Audio {
         mic: true,
         sys: true,
     };
 
     /// `@` is allowed only in the two exact device literals, never as a general character.
+    #[cfg(target_os = "linux")]
     fn token_ok(t: &str) -> bool {
         matches!(t, "device=@DEFAULT_SOURCE@" | "device=@DEFAULT_MONITOR@")
             || t.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "_=/,.:!+-".contains(c))
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pipeline_audio_branches() {
         // The cursor setting never changes the audio branches.
@@ -1479,6 +1554,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn every_pipeline_element_is_checked() {
         // Elements named in the line (chain starts and the word after `!`) are what launch() checks, plus
@@ -1510,6 +1586,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pipeline_tokens_are_fixed() {
         let mon = m(0, 0, 1920, 1080);
@@ -1603,6 +1680,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn position_rules() {
         let a = m(0, 0, 1920, 1080);
@@ -1701,6 +1779,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn audio_env_rules() {
         let uid = child::my_uid().unwrap();
@@ -1727,6 +1806,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn aspect_rules() {
         let hd = m(0, 0, 1920, 1080);
@@ -1769,6 +1849,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn x11_env_rules() {
         let o = |s: &str| Some(OsString::from(s));
@@ -1784,6 +1865,7 @@ mod tests {
         assert!(x11_env(None, None, None).is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn outcome_messages() {
         let ok = ExitStatus::from_raw(0);
@@ -1852,6 +1934,7 @@ mod tests {
         assert!(RecState::new(full, true).border().is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_bar_s_sound_choice_reaches_the_pipeline() {
         let go = |audio| {
@@ -1896,6 +1979,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_cursor_setting_reaches_the_job_and_leaves_consent_alone() {
         for cursor in [true, false] {
@@ -1960,6 +2044,7 @@ mod tests {
 
     // ---- token ----
 
+    #[cfg(target_os = "linux")]
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("snipfast-rec-{}-{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
@@ -1967,6 +2052,7 @@ mod tests {
         d
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn token_path_order() {
         let o = |s: &str| Some(OsString::from(s));
@@ -1988,6 +2074,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn old_token_is_deleted() {
         let base = tmp("oldtok");
@@ -2013,6 +2100,7 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn token_round_trip_and_rejections() {
         let base = tmp("tok");
@@ -2051,6 +2139,7 @@ mod tests {
 
     // ---- output file ----
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn open_output_rules() {
         let d = tmp("out");
@@ -2085,6 +2174,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn empty_cleanup_rules() {
         let d = tmp("clean");
@@ -2109,6 +2199,7 @@ mod tests {
 
     // ---- integration: the real setpriv + gst-launch, videotestsrc as the screen ----
 
+    #[cfg(target_os = "linux")]
     fn have_tools() -> bool {
         have_tools_for(NO_AUDIO)
     }
@@ -2118,6 +2209,7 @@ mod tests {
     /// A cold GStreamer registry (a fresh CI runner) makes the first gst call rescan every plugin, which can take
     /// longer than the short limits below. Do that scan once, with a generous limit and the same empty environment
     /// the product uses, before any test measures a deadline.
+    #[cfg(target_os = "linux")]
     fn warm_registry() {
         static WARM: std::sync::Once = std::sync::Once::new();
         WARM.call_once(|| {
@@ -2129,6 +2221,7 @@ mod tests {
         });
     }
 
+    #[cfg(target_os = "linux")]
     fn have_tools_for(a: Audio) -> bool {
         warm_registry();
         let uid = child::my_uid().unwrap();
@@ -2154,10 +2247,12 @@ mod tests {
         ok && rt
     }
 
+    #[cfg(target_os = "linux")]
     fn start_test(path: &Path) -> Recorder {
         start_with(path, NO_AUDIO)
     }
 
+    #[cfg(target_os = "linux")]
     fn start_with(path: &Path, audio: Audio) -> Recorder {
         let rx = start_job(Job {
             src: Source::Test,
@@ -2172,6 +2267,7 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_exit(rec: &mut Recorder, secs: u64) -> Option<ExitStatus> {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(secs) {
@@ -2183,6 +2279,7 @@ mod tests {
         None
     }
 
+    #[cfg(target_os = "linux")]
     fn boxes(p: &Path) -> Vec<String> {
         let b = fs::read(p).unwrap();
         let (mut i, mut out) = (0usize, vec![]);
@@ -2197,12 +2294,14 @@ mod tests {
         out
     }
 
+    #[cfg(target_os = "linux")]
     fn gone(pid: u32) -> bool {
         fs::read_to_string(format!("/proc/{pid}/stat"))
             .map(|s| s.rsplit(") ").next().is_some_and(|r| r.starts_with('Z')))
             .unwrap_or(true)
     }
 
+    #[cfg(target_os = "linux")]
     fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(secs) {
@@ -2215,6 +2314,7 @@ mod tests {
     }
 
     /// Box types inside the top-level moov: one `trak` per stream.
+    #[cfg(target_os = "linux")]
     fn moov_children(p: &Path) -> Vec<String> {
         let b = fs::read(p).unwrap();
         let (mut i, mut out) = (0usize, vec![]);
@@ -2240,6 +2340,7 @@ mod tests {
     }
 
     /// A finished recording is a plain MP4: moov after mdat, no fragments.
+    #[cfg(target_os = "linux")]
     fn assert_plain_mp4(p: &Path) {
         let b = boxes(p);
         assert!(
@@ -2250,6 +2351,7 @@ mod tests {
     }
 
     /// Plain or fragmented: a moov (the first one, or the final one) and media data.
+    #[cfg(target_os = "linux")]
     fn assert_readable_mp4(p: &Path) {
         let b = boxes(p);
         assert!(
@@ -2258,6 +2360,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_source_stop_finalises() {
         if !have_tools() {
@@ -2279,6 +2382,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn audio_test_source_stop_finalises() {
         for (tag, audio) in [("mic", MIC), ("sys", SYS), ("both", BOTH)] {
@@ -2305,6 +2409,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn audio_env_reaches_the_child_only_when_asked() {
         if !have_tools_for(MIC) {
@@ -2331,6 +2436,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn audio_stop_immediately_and_drop() {
         if !have_tools_for(BOTH) {
@@ -2354,6 +2460,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn stop_immediately_finalises() {
         if !have_tools() {
@@ -2374,6 +2481,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn drop_finalises() {
         if !have_tools() {
@@ -2391,6 +2499,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn child_env_and_fds() {
         if !have_tools() {
@@ -2445,6 +2554,7 @@ mod tests {
     }
 
     /// Helper for `kill9_finalises`: runs only when the parent test sets the variable.
+    #[cfg(target_os = "linux")]
     #[test]
     fn kill9_helper() {
         let Some(out) = std::env::var_os("SNIPFAST_REC_HELPER_OUT") else {
@@ -2462,7 +2572,9 @@ mod tests {
     }
 
     /// Kills the helper (and so, through pdeathsig, its gst child) if an assert fails first.
+    #[cfg(target_os = "linux")]
     struct KillOnDrop(std::process::Child);
+    #[cfg(target_os = "linux")]
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -2470,16 +2582,19 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn kill9_finalises() {
         kill9_case(false);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn kill9_finalises_with_audio() {
         kill9_case(true);
     }
 
+    #[cfg(target_os = "linux")]
     fn kill9_case(audio: bool) {
         use std::io::{BufRead, BufReader};
         if !have_tools_for(if audio { BOTH } else { NO_AUDIO }) {
