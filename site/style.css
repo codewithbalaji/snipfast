@@ -48,6 +48,15 @@ nav a:hover{color:var(--accent)}
 .btn.primary{background:var(--accent);color:var(--accent-ink)}
 .btn.ghost{border-color:var(--line);color:var(--text)}
 .btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
+button.btn{font:inherit;font-weight:650;cursor:pointer}
+.btn:focus-visible,.dl-menu a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.dl-menu{min-width:16rem;margin:0;padding:6px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.dl-menu:popover-open{display:flex;flex-direction:column}
+.dl-menu a{display:flex;flex-direction:column;padding:10px 14px;border-radius:8px;color:var(--text);text-decoration:none;font-weight:650;text-align:left}
+.dl-menu a small{font-weight:400;color:var(--muted)}
+.dl-menu a:hover{background:var(--code);color:var(--accent)}
+/* Anchor under the button where supported; otherwise the browser's centred popover. */
+@supports (position-area:block-end){.dl-menu{inset:auto;margin-top:8px;position-area:block-end span-inline-end;position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline}}
 .note{color:var(--muted);font-size:.92rem;margin:0}
 .hero .shot{margin:40px auto 0}
 .shot{border-radius:14px;border:1px solid var(--line);box-shadow:var(--shadow)}
