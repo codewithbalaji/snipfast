@@ -334,7 +334,9 @@ impl eframe::App for App<'_> {
                         continue; // mirrored monitor: a second window over the same area would hide the toolbar
                     }
                     let id = egui::ViewportId::from_hash_of(("snipfast-mon", i));
-                    let r = ctx.show_viewport_immediate(id, overlay::viewport(i), |ui, _| {
+                    // Windows would otherwise give every overlay window its own taskbar button; the root window keeps one.
+                    let vp = overlay::viewport(i).with_taskbar(false);
+                    let r = ctx.show_viewport_immediate(id, vp, |ui, _| {
                         if handing_off {
                             ui.disable();
                         }
