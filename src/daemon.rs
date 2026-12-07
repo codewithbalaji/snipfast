@@ -18,9 +18,50 @@ const QUIET: Duration = Duration::from_secs(1);
 /// At most this many children that have not exited yet (a snip lingers while it serves the clipboard).
 const MAX_LIVE: usize = 3;
 
-/// No `Debug` derive on purpose: `Snip` carries an activation token (S15).
+/// What a trigger starts. Carries no token, so it may derive `Debug`. `Snip(None, _)` is the per-trigger default mode.
+#[allow(dead_code)] // TMP step 2
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// A snip in `Mode` (None = `default_mode`) after a delay in seconds (0 = none).
+    Snip(Option<Mode>, u32),
+    /// The main window.
+    Home,
+    /// The main window with the Settings card open.
+    Settings,
+}
+
+/// What the hotkey and the tray's New snip start.
+const NEW: Action = Action::Snip(None, 0);
+
+/// Explicit tray modes. Not Window (needs `window_ok` and its privacy note) and not Full (a no-click full-screen capture
+/// for any program on the bus, declined by the sentinel: docs/privacy.md). Video is only the Record screen item.
+#[allow(dead_code)] // TMP step 2
+const TRAY_MODES: [Mode; 2] = [Mode::Rect, Mode::Free];
+/// The only delays a tray item can start (seconds, each at most 30); never read from config.
+#[allow(dead_code)] // TMP step 2
+const TRAY_DELAYS: [u32; 3] = [3, 5, 10];
+#[allow(dead_code)] // TMP step 2
+const RECORD: Action = Action::Snip(Some(Mode::Video), 0);
+
+/// Args for the child of an action: fixed literals, `Mode::as_str()` of a constant or of the default mode, and a delay
+/// that only ever comes from `TRAY_DELAYS` (S12, S-TRAY).
+fn action_args(a: Action, default: impl Fn() -> Mode) -> Vec<String> {
+    match a {
+        Action::Snip(m, d) => {
+            let mut v = crate::daemon_args(m.unwrap_or_else(default));
+            if d > 0 {
+                v.extend(["--delay".to_string(), d.to_string()]);
+            }
+            v
+        }
+        Action::Home => Vec::new(),
+        Action::Settings => vec!["--settings".into()],
+    }
+}
+
+/// No `Debug` derive on purpose: `Start` carries an activation token (S15).
 pub enum Msg {
-    Snip(Option<String>),
+    Start(Action, Option<String>),
     HotkeyGone(String),
     Quit,
 }
@@ -278,7 +319,7 @@ fn held(path: &Path, make_dir: bool) -> bool {
 
 // ---- hotkey threads ----
 
-/// Returns after starting a thread that sends `Snip` on each press, and `HotkeyGone` if it stops (also on a panic).
+/// Returns after starting a thread that sends `Start(NEW)` on each press, and `HotkeyGone` if it stops (also on a panic).
 /// `Ok(())` from the backends means the receiver is gone, so there is nobody to tell.
 fn start_hotkey(hk: Hotkey, tx: mpsc::Sender<Msg>) {
     std::thread::spawn(move || {
@@ -341,7 +382,9 @@ async fn portal_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String>
     let mut acts = gs.receive_activated().await.map_err(e)?;
     while let Some(a) = acts.next().await {
         // Not verified: whether the portal sends `Activated` only to the session owner. This process binds one session.
-        if a.shortcut_id() == "snipfast" && tx.send(Msg::Snip(token_from(a.options()))).is_err() {
+        if a.shortcut_id() == "snipfast"
+            && tx.send(Msg::Start(NEW, token_from(a.options()))).is_err()
+        {
             return Ok(());
         }
     }
@@ -364,7 +407,7 @@ impl ksni::Tray for SnipFastTray {
         crate::brand::tray_icons()
     }
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.send(Msg::Snip(None));
+        let _ = self.tx.send(Msg::Start(NEW, None));
     }
     /// Also called at start when no watcher exists yet (`assume_sni_available`). Fixed text; true = keep re-registering.
     fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
@@ -377,7 +420,7 @@ impl ksni::Tray for SnipFastTray {
             StandardItem {
                 label: "New snip".into(),
                 activate: Box::new(|t: &mut Self| {
-                    let _ = t.tx.send(Msg::Snip(None));
+                    let _ = t.tx.send(Msg::Start(NEW, None));
                 }),
                 ..Default::default()
             }
@@ -457,7 +500,7 @@ fn x11_hotkey(hk: Hotkey, tx: &mpsc::Sender<Msg>) -> Result<(), String> {
     }
     loop {
         if let Event::KeyPress(_) = conn.wait_for_event().map_err(|e| e.to_string())?
-            && tx.send(Msg::Snip(None)).is_err()
+            && tx.send(Msg::Start(NEW, None)).is_err()
         {
             return Ok(());
         }
@@ -509,10 +552,14 @@ pub fn run() -> ExitCode {
         crate::report("Nothing to run: no hotkey and no tray icon.");
         return ExitCode::from(EXIT_UI);
     }
-    let live = Arc::new(AtomicUsize::new(0));
-    let code = run_loop(&rx, !tray_ok, &live, quiet_default_mode, |s| {
-        crate::spawn_exe(&exe, s, Some(&live))
-    });
+    let (live, windows) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let code = run_loop(
+        &rx,
+        !tray_ok,
+        (&live, &windows),
+        quiet_default_mode,
+        |s, win| crate::spawn_exe(&exe, s, Some(if win { &windows } else { &live })),
+    );
     ExitCode::from(code)
 }
 
@@ -535,34 +582,43 @@ pub(crate) fn trigger_mode(cfg: Option<config::Config>, wayland: bool) -> Mode {
     }
 }
 
-/// The trigger loop. `live` is the count of running children (`spawn` increments it, a reaper decrements it).
+/// The trigger loop. `counts` = (snip children, window children) that have not exited yet (`spawn` increments one,
+/// a reaper decrements it); each has its own cap, so an open main window never blocks a hotkey snip. `spawn`'s bool is
+/// true for a window child (Home, Settings). All triggers share the quiet period.
 /// Returns the exit code: it only gets past the loop when every sender is gone, which is a failure.
 fn run_loop(
     rx: &mpsc::Receiver<Msg>,
     tray_failed: bool,
-    live: &AtomicUsize,
+    counts: (&AtomicUsize, &AtomicUsize),
     mode: impl Fn() -> Mode,
-    mut spawn: impl FnMut(Spawn) -> Result<(), String>,
+    mut spawn: impl FnMut(Spawn, bool) -> Result<(), String>,
 ) -> u8 {
     let mut last: Option<Instant> = None;
     for msg in rx {
         match msg {
-            Msg::Snip(token) => {
+            Msg::Start(action, token) => {
                 let now = Instant::now();
                 let fire = should_fire(last, now);
                 last = Some(now);
                 if !fire {
                     continue; // the token is dropped here
                 }
-                if live.load(SeqCst) >= MAX_LIVE {
+                let win = matches!(action, Action::Home | Action::Settings);
+                if counts.0.load(SeqCst) >= MAX_LIVE && !win {
                     eprintln!("snipfast: {MAX_LIVE} snips are still running; not starting another");
                     continue;
                 }
+                if counts.1.load(SeqCst) >= MAX_LIVE && win {
+                    eprintln!(
+                        "snipfast: {MAX_LIVE} SnipFast windows are already open; not opening another"
+                    );
+                    continue;
+                }
                 let s = Spawn {
-                    args: crate::daemon_args(mode()),
+                    args: action_args(action, &mode),
                     token,
                 };
-                if let Err(e) = spawn(s) {
+                if let Err(e) = spawn(s, win) {
                     eprintln!("snipfast: {e}");
                 }
             }
@@ -873,50 +929,239 @@ mod tests {
         ));
     }
 
+    /// Runs `msgs` through `run_loop` with `live` snip and `windows` window children already counted. The spawn list has
+    /// (args, token, window flag) per child that started.
+    type Spawned = Vec<(Vec<String>, Option<String>, bool)>;
+    fn run(msgs: Vec<Msg>, live: usize, windows: usize, tray_failed: bool) -> (u8, Spawned) {
+        let (tx, rx) = mpsc::channel();
+        for m in msgs {
+            tx.send(m).unwrap();
+        }
+        drop(tx);
+        let (live, windows) = (AtomicUsize::new(live), AtomicUsize::new(windows));
+        let mut spawned = Vec::new();
+        let code = run_loop(
+            &rx,
+            tray_failed,
+            (&live, &windows),
+            || Mode::Full,
+            |s, win| {
+                spawned.push((s.args, s.token, win));
+                Ok(())
+            },
+        );
+        (code, spawned)
+    }
+    fn start(a: Action, t: &str) -> Msg {
+        Msg::Start(a, Some(t.to_string()))
+    }
+
     #[test]
     fn trigger_loop() {
-        let run = |msgs: Vec<Msg>, live: usize, tray_failed: bool| {
-            let (tx, rx) = mpsc::channel();
-            for m in msgs {
-                tx.send(m).unwrap();
-            }
-            drop(tx);
-            let live = AtomicUsize::new(live);
-            let mut spawned = Vec::new();
-            let code = run_loop(
-                &rx,
-                tray_failed,
-                &live,
-                || Mode::Full,
-                |s| {
-                    spawned.push((s.args, s.token));
-                    Ok(())
-                },
-            );
-            (code, spawned)
-        };
-        let snip = |t: &str| Msg::Snip(Some(t.to_string()));
+        let snip = |t: &str| start(NEW, t);
         // The second trigger comes within the quiet period: dropped, and its token goes nowhere.
-        let (code, spawned) = run(vec![snip("a"), snip("b")], 0, false);
+        let (code, spawned) = run(vec![snip("a"), snip("b")], 0, 0, false);
         assert_eq!(spawned.len(), 1);
         assert_eq!(spawned[0].1.as_deref(), Some("a"));
         assert_eq!(spawned[0].0, crate::daemon_args(Mode::Full));
         assert_eq!(code, EXIT_UI, "all senders gone is a failure");
         // At the cap: nothing starts.
-        assert!(run(vec![snip("a")], MAX_LIVE, false).1.is_empty());
-        assert_eq!(run(vec![snip("a")], MAX_LIVE - 1, false).1.len(), 1);
+        assert!(run(vec![snip("a")], MAX_LIVE, 0, false).1.is_empty());
+        assert_eq!(run(vec![snip("a")], MAX_LIVE - 1, 0, false).1.len(), 1);
         // Exit codes.
         assert_eq!(
-            run(vec![Msg::Quit, snip("a")], 0, false),
+            run(vec![Msg::Quit, snip("a")], 0, 0, false),
             (EXIT_DONE, vec![])
         );
         assert_eq!(
-            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, true).0,
+            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, 0, true).0,
             EXIT_UI
         );
         assert_eq!(
-            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, false).0,
+            run(vec![Msg::HotkeyGone("x".into()), Msg::Quit], 0, 0, false).0,
             EXIT_DONE
         );
+    }
+
+    #[test]
+    fn trigger_loop_has_separate_caps_for_snips_and_windows() {
+        // Three windows open: a snip still starts; a window does not.
+        let (_, s) = run(vec![start(NEW, "a")], 0, MAX_LIVE, false);
+        assert_eq!(s.len(), 1);
+        assert!(!s[0].2, "a snip is not a window child");
+        assert!(
+            run(vec![start(Action::Home, "a")], 0, MAX_LIVE, false)
+                .1
+                .is_empty()
+        );
+        assert!(
+            run(vec![start(Action::Settings, "a")], 0, MAX_LIVE, false)
+                .1
+                .is_empty()
+        );
+        // Three snips running: a window still opens, with the window flag and its fixed args.
+        let (_, s) = run(vec![start(Action::Settings, "a")], MAX_LIVE, 0, false);
+        assert_eq!(
+            s,
+            [(vec!["--settings".to_string()], Some("a".to_string()), true)]
+        );
+        let (_, s) = run(vec![start(Action::Home, "a")], MAX_LIVE, 0, false);
+        assert_eq!(s, [(vec![], Some("a".to_string()), true)]);
+        assert!(run(vec![start(NEW, "a")], MAX_LIVE, 0, false).1.is_empty());
+        let (_, s) = run(
+            vec![start(Action::Snip(Some(Mode::Video), 0), "a")],
+            0,
+            MAX_LIVE,
+            false,
+        );
+        assert_eq!(s[0].0, ["--capture", "--mode", "video"]);
+        let (_, s) = run(
+            vec![start(Action::Snip(Some(Mode::Rect), 5), "a")],
+            0,
+            0,
+            false,
+        );
+        assert_eq!(s[0].0, ["--capture", "--mode", "rect", "--delay", "5"]);
+    }
+
+    #[test]
+    fn trigger_loop_debounce_is_shared_across_kinds() {
+        let (_, s) = run(
+            vec![start(NEW, "a"), start(Action::Settings, "b")],
+            0,
+            0,
+            false,
+        );
+        assert_eq!(s.len(), 1);
+        let (_, s) = run(vec![start(Action::Home, "a"), start(NEW, "b")], 0, 0, false);
+        assert_eq!(s.len(), 1);
+        assert!(s[0].2);
+    }
+
+    #[test]
+    fn refused_trigger_passes_no_token() {
+        // Debounce: the second token is never spawned.
+        let (_, s) = run(vec![start(NEW, "a"), start(NEW, "b")], 0, 0, false);
+        assert!(s.iter().all(|c| c.1.as_deref() != Some("b")));
+        // Snip cap and window cap: nothing spawns, so no token reaches a child.
+        assert!(run(vec![start(NEW, "t")], MAX_LIVE, 0, false).1.is_empty());
+        assert!(
+            run(vec![start(Action::Home, "t")], 0, MAX_LIVE, false)
+                .1
+                .is_empty()
+        );
+    }
+
+    const KINDS: [Action; 7] = [
+        NEW,
+        Action::Snip(Some(Mode::Rect), 0),
+        Action::Snip(Some(Mode::Free), 3),
+        Action::Snip(Some(Mode::Free), 10),
+        Action::Snip(Some(Mode::Video), 0),
+        Action::Home,
+        Action::Settings,
+    ];
+
+    #[test]
+    fn action_args_round_trip() {
+        use crate::{Args, Cmd, parse_args};
+        let parse = |a: Action, d: Mode| parse_args(action_args(a, || d).into_iter());
+        let cap = |mode, delay| {
+            Ok(Cmd::Capture(Args {
+                mode,
+                delay,
+                ret: false,
+            }))
+        };
+        assert_eq!(parse(NEW, Mode::Full), cap(Mode::Full, 0));
+        for m in TRAY_MODES {
+            assert_eq!(parse(Action::Snip(Some(m), 0), Mode::Full), cap(m, 0));
+        }
+        for d in TRAY_DELAYS {
+            assert_eq!(parse(Action::Snip(None, d), Mode::Free), cap(Mode::Free, d));
+            for m in TRAY_MODES {
+                assert_eq!(parse(Action::Snip(Some(m), d), Mode::Full), cap(m, d));
+            }
+        }
+        assert_eq!(
+            parse(Action::Snip(Some(Mode::Video), 0), Mode::Rect),
+            cap(Mode::Video, 0)
+        );
+        assert_eq!(
+            parse(Action::Home, Mode::Full),
+            Ok(Cmd::Home(Args {
+                mode: Mode::Rect,
+                delay: 0,
+                ret: false
+            }))
+        );
+        assert_eq!(parse(Action::Settings, Mode::Full), Ok(Cmd::Settings));
+    }
+
+    #[test]
+    fn new_is_the_hotkey_argv() {
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
+            assert_eq!(action_args(NEW, || m), crate::daemon_args(m));
+            assert_eq!(action_args(NEW, || m), ["--capture", "--mode", m.as_str()]);
+        }
+    }
+
+    #[test]
+    fn action_args_exact_token_set() {
+        let allowed = [
+            "--capture",
+            "--mode",
+            "--delay",
+            "--settings",
+            "rect",
+            "window",
+            "free",
+            "full",
+            "video",
+        ];
+        for m in [
+            Mode::Rect,
+            Mode::Window,
+            Mode::Free,
+            Mode::Full,
+            Mode::Video,
+        ] {
+            for a in KINDS {
+                for t in action_args(a, || m) {
+                    let delay = TRAY_DELAYS.iter().any(|d| t == d.to_string());
+                    assert!(allowed.contains(&t.as_str()) || delay, "{a:?}: {t}");
+                }
+            }
+        }
+        for a in KINDS {
+            let v = action_args(a, || Mode::Rect);
+            // A token after a flag is a value (mode word or delay); none of them starts with '-'.
+            assert!(
+                v.iter()
+                    .skip(1)
+                    .filter(|t| t.starts_with('-'))
+                    .all(|t| ["--mode", "--delay"].contains(&t.as_str())),
+                "{a:?}"
+            );
+        }
+        assert_eq!(action_args(Action::Settings, || Mode::Full), ["--settings"]);
+        assert!(action_args(Action::Home, || Mode::Full).is_empty());
+        assert_eq!(
+            action_args(RECORD, || Mode::Full),
+            ["--capture", "--mode", "video"]
+        );
+        assert!(TRAY_DELAYS.iter().all(|d| (1..=30).contains(d)));
+    }
+
+    #[test]
+    fn tray_modes_exclude_window_and_full() {
+        assert_eq!(TRAY_MODES, [Mode::Rect, Mode::Free]);
+        assert!(!TRAY_MODES.contains(&Mode::Window) && !TRAY_MODES.contains(&Mode::Full));
     }
 }
