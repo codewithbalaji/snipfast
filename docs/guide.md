@@ -11,7 +11,7 @@ snipfast --capture --mode free     # freeform
 snipfast --capture --mode window   # pick a window (see "Window snip")
 snipfast --capture --mode full     # whole desktop, opens the preview directly
 snipfast --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
-snipfast --capture --mode video    # Linux: record an area to an MP4 (see recording.md)
+snipfast --capture --mode video    # record an area to an MP4 (see recording.md)
 snipfast --daemon                  # tray icon and global hotkey (see daemon.md)
 snipfast --settings                # main window with Settings open (no other arguments)
 ```

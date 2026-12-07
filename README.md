@@ -34,7 +34,7 @@ SnipFast is an open source snipping tool and screenshot tool for Linux on Waylan
 | **Capture** | Snip a rectangle, a window, a freeform shape or the whole desktop, with an optional delay of 0 to 30 s to catch a menu. The overlay covers every monitor. |
 | **Annotate** | Pen, highlighter, eraser, shapes (rectangle, ellipse, line, arrow), crop, undo and redo. Copy or save (PNG or JPG) the annotated picture. |
 | **Copy text (OCR)** | The Text tool finds the lines of text in a snip. Copy all of it, or click a line to copy just that one. Uses the system `tesseract`, English only. |
-| **Record your screen** | Record an area or a screen to an H.264 MP4 with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (off by default; not yet checked on real sound hardware). |
+| **Record your screen** | Record an area or a screen to an H.264 MP4 with the mouse cursor, from a small floating bar. On Linux, microphone and system sound can be switched on in the bar (off by default; not yet checked on real sound hardware). On Windows recording has no sound yet. |
 | **Tray and hotkey** | `snipfast --daemon` keeps a tray icon and a global hotkey (Super+Shift+S by default, Ctrl+Shift+Print on Windows) running. |
 | **Wayland and X11** | Uses the desktop portals on Wayland (tested on GNOME) and RandR on X11. |
 | **Light and dark** | Follows the system theme. |
@@ -66,9 +66,9 @@ On Wayland you need a working `xdg-desktop-portal` with a Screenshot backend (xd
 2. Press **New** (or Ctrl+N). Drag over what you want. Esc cancels. The snip is copied to the clipboard right away, and the editor opens.
 3. Mark it up, press **Text** to copy the words out of it, then Copy (Ctrl+C) or Save (Ctrl+S).
 
-For the hotkey and the tray icon, run `snipfast --daemon`. Super+Shift+S (Ctrl+Shift+Print on Windows) then starts a snip; the tray menu has New snip, Snip, Delayed snip, Record screen (greyed on Windows), Open SnipFast, Settings and Quit. Opening SnipFast from the app grid, or on Windows from the exe or a shortcut, starts the daemon too. Setup, autostart and a shortcut without the daemon are in [docs/daemon.md](docs/daemon.md).
+For the hotkey and the tray icon, run `snipfast --daemon`. Super+Shift+S (Ctrl+Shift+Print on Windows) then starts a snip; the tray menu has New snip, Snip, Delayed snip, Record screen, Open SnipFast, Settings and Quit. Opening SnipFast from the app grid, or on Windows from the exe or a shortcut, starts the daemon too. Setup, autostart and a shortcut without the daemon are in [docs/daemon.md](docs/daemon.md).
 
-To record, choose **Video** instead of the photo mode and drag an area (or pick Screen). A small floating bar appears next to it: turn the microphone or system sound on if you want them, press Start, choose where to save the `.mp4`. While recording the bar can shrink to a small pill. See [Recording](docs/recording.md).
+To record, choose **Video** instead of the photo mode and drag an area (or pick Screen). A small floating bar appears next to it: turn the microphone or system sound on if you want them (Linux only for now), press Start, choose where to save the `.mp4`. While recording the bar can shrink to a small pill. See [Recording](docs/recording.md).
 
 Command line:
 
@@ -100,7 +100,7 @@ How each number was measured, and OCR and encoder timings, are in [docs/measurem
 
 ## Known limits
 
-- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, copy and save. Text recognition and video recording are coming soon. Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
+- **Windows (early support; Windows 10 version 1703 or later, or Windows 11, x64):** rectangle, window, freeform and full-screen snips, the editor, copy and save. Text recognition is coming soon; video recording works without sound (see [Recording](docs/recording.md#windows)). Checked with the release exe on Windows 11 (build 26300) at 125% scaling with one monitor: no console window, Win+V history following `clipboard_history`, automatic copies not overwriting another app's clipboard, Save, the About link. Not verified: Windows 10 (only Windows 11 was tested), 100% and 150% scaling, several monitors, cloud clipboard sync, third-party clipboard managers. See [limitations](docs/limitations.md).
 - **The recording bar is new.** Its behaviour on GNOME (staying above other windows, XWayland) and recording sound from a real microphone or system output were not checked by the developer yet; it was checked on X11 in Xephyr with Openbox. In a full-screen recording the bar is in the video. If SnipFast crashes or is killed while recording, the MP4 stays playable (possibly fragmented) up to about the last second.
 - **One default microphone.** There is no device picker.
 - **OCR is English only.**
