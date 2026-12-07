@@ -2,7 +2,7 @@
 
 ## Settings and configuration
 
-Open **More > Settings** (or Ctrl+,) in the main window. Each control applies when you change it; there is no Save button. A change applies to the next snip (an open editor keeps the settings it started with). The card shows the path of the file at the bottom.
+Open **More > Settings** (or Ctrl+,) in the main window. Each control applies when you change it; there is no Save button. A change applies to the next snip (an open editor keeps the settings it started with).
 
 The Settings card is the only place SnipFast writes `config.toml`. The daemon, the snip and editor windows, the command line and the tray never write it. (The one other write is the one-time copy of an old `snip` config into the `snipfast` folder.) What a change does:
 

@@ -50,6 +50,10 @@ impl SettingsState {
     }
 }
 
+/// Inner margin of the card: wide sides, a little less above and below.
+const CARD_PAD_X: i8 = 32;
+const CARD_PAD_Y: i8 = 22;
+
 const THEMES: [(ThemePref, &str); 3] = [
     (ThemePref::System, "System"),
     (ThemePref::Light, "Light"),
@@ -78,7 +82,7 @@ fn theme_label(t: ThemePref) -> &'static str {
 }
 
 fn header(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     ui.label(RichText::new(text).size(12.0).color(p.text_dim));
 }
 
@@ -136,9 +140,16 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
     let p = ui::pal(&ctx.global_style().visuals);
     let mut out = None;
     let r = Modal::new(egui::Id::unique("settings-card"))
-        .frame(crate::about::modal_frame(ctx, p))
+        .frame(
+            crate::about::modal_frame(ctx, p)
+                .inner_margin(egui::Margin::symmetric(CARD_PAD_X, CARD_PAD_Y)),
+        )
         .show(ctx, |ui| {
             ui.set_width(520.0);
+            // An Area only offers the room below its (centred) position; give it the room the window has.
+            let inner_max =
+                (ctx.content_rect().height() - 24.0 - 2.0 * f32::from(CARD_PAD_Y)).max(200.0);
+            ui.set_max_height(inner_max);
             ui.horizontal(|ui| {
                 ui.heading("Settings");
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -150,9 +161,9 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
             if let Some(why) = st.banner {
                 banner(ui, p, why);
             }
-            // Card chrome and the notice (when there is one) stay outside the scroll area.
-            let chrome = if st.banner.is_some() { 230.0 } else { 150.0 };
-            let max_h = (ctx.content_rect().height() - chrome).max(160.0);
+            // Only scrolls when the window is much smaller than the default: the card keeps 12 pt to the window edge
+            // and the title row (and the notice) stay above the scroll area.
+            let max_h = inner_max - 36.0 - if st.banner.is_some() { 80.0 } else { 0.0 };
             egui::ScrollArea::vertical()
                 .max_height(max_h)
                 .auto_shrink([false, true])
@@ -161,30 +172,8 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
                         out = Some(o);
                     }
                 });
-            ui.add_space(8.0);
-            ui.separator();
-            if let Some(path) = config::config_path() {
-                let home = config::abs(std::env::var_os("HOME"));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(shown_path(&path, home.as_deref()))
-                            .size(12.0)
-                            .color(p.text_dim),
-                    )
-                    .selectable(true),
-                );
-            }
-            caption(ui, p, "Changes apply to the next snip.");
         });
     out.or_else(|| r.should_close().then_some(Out::Close))
-}
-
-/// The file's path for the footer: `~/...` under the home folder on Linux, the full path elsewhere.
-fn shown_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) if cfg!(target_os = "linux") => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
-    }
 }
 
 fn banner(ui: &mut Ui, p: &Palette, why: config::Why) {
@@ -346,21 +335,6 @@ fn linger_row(st: &mut SettingsState, ui: &mut Ui, cur: &Config) -> Option<Out> 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn footer_path_is_short_under_home() {
-        use std::path::Path;
-        let p = Path::new("/home/user/.config/snipfast/config.toml");
-        assert_eq!(
-            shown_path(p, Some(Path::new("/home/user"))),
-            "~/.config/snipfast/config.toml"
-        );
-        assert_eq!(
-            shown_path(p, Some(Path::new("/home/other"))),
-            p.display().to_string()
-        );
-        assert_eq!(shown_path(p, None), p.display().to_string());
-    }
 
     #[test]
     fn linger_labels() {
