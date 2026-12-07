@@ -35,6 +35,9 @@ pub struct Geo {
     pub x_mon: MonRect,
     /// The whole monitor: nothing lies outside the crop, so no border, and the bar is a pill that is in the video.
     pub full: bool,
+    /// Desktop position of the image's top-left corner: windows are placed at `at(origin, x, y, ppp)`. (0, 0) on Linux,
+    /// where the X px are already desktop px; on Windows the stitched image can start left of or above the primary.
+    pub origin: (i32, i32),
 }
 
 impl Geo {
@@ -47,6 +50,7 @@ impl Geo {
             x_rect: to_x(rect, mon, x_mon),
             x_mon,
             full: covers(rect, mon),
+            origin: (0, 0),
         }
     }
 
@@ -86,6 +90,14 @@ fn to_x(r: PxRect, mon: MonRect, x: MonRect) -> PxRect {
         w: len(r.w, sx),
         h: len(r.h, sy),
     }
+}
+
+/// A point of the window layout (image px) as the logical position a window is asked for: add the desktop origin,
+/// divide by the pixels-per-point.
+fn at(origin: (i32, i32), x: u32, y: u32, ppp: f32) -> Pos2 {
+    let ppp = f64::from(ppp);
+    let v = |p: u32, o: i32| (f64::from(p) + f64::from(o)) / ppp;
+    pos2(v(x, origin.0) as f32, v(y, origin.1) as f32)
 }
 
 /// Top-left of the bar window in X px and whether it ends up in the video. A pill for a whole monitor sits in that
@@ -217,7 +229,7 @@ impl Win {
         let (x, y, in_video) = bar_pos(g, (px(target.x), px(target.y)));
         self.in_video = in_video;
         if !self.moved {
-            ctx.send_viewport_cmd(VC::OuterPosition(pos2(x as f32 / ppp, y as f32 / ppp)));
+            ctx.send_viewport_cmd(VC::OuterPosition(at(g.origin, x, y, ppp)));
         }
         ctx.request_repaint_after(Duration::from_millis(50));
     }
@@ -326,11 +338,11 @@ pub fn audio_icons(ui: &mut Ui, a: Audio, only_on: bool) {
 
 /// The four border strips as click-through, always-on-top, unmanaged X11 windows (override-redirect: exact place, no
 /// focus, no Alt+Tab entry). Called every pass while the border should show; egui closes a viewport not shown.
-pub fn show_border(ctx: &Context, strips: &[PxRect]) {
+pub fn show_border(ctx: &Context, strips: &[PxRect], origin: (i32, i32)) {
     let ppp = ctx.pixels_per_point();
     for (i, s) in strips.iter().enumerate() {
-        let (at, size): (Pos2, Vec2) = (
-            pos2(s.x as f32 / ppp, s.y as f32 / ppp),
+        let (pos, size): (Pos2, Vec2) = (
+            at(origin, s.x, s.y, ppp),
             vec2(s.w as f32 / ppp, s.h as f32 / ppp),
         );
         let vb = egui::ViewportBuilder::default()
@@ -343,10 +355,31 @@ pub fn show_border(ctx: &Context, strips: &[PxRect]) {
             .with_override_redirect(true)
             .with_mouse_passthrough(true)
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
-            .with_position(at)
+            .with_position(pos)
             .with_inner_size(size);
         let id = egui::ViewportId::from_hash_of(("snip-border", i));
-        ctx.show_viewport_immediate(id, vb, |ui, _| dashes(ui));
+        ctx.show_viewport_immediate(id, vb, |ui, _| {
+            // Mixed scaling (Windows): the builder's logical values are converted with the scale of the monitor the
+            // window is created on. Place it again in its own pixels-per-point, so a strip is never inside the video.
+            // Only sent when it is off by more than 1 px: with one scale (Linux) nothing is sent.
+            let c = ui.ctx();
+            let ppp = c.pixels_per_point();
+            let (pos, size) = (
+                at(origin, s.x, s.y, ppp),
+                vec2(s.w as f32 / ppp, s.h as f32 / ppp),
+            );
+            let (now_pos, now_size) = c.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect.map(|r| r.min), v.inner_rect.map(|r| r.size()))
+            });
+            if now_pos.is_none_or(|p| (p - pos).length() * ppp > 1.0) {
+                c.send_viewport_cmd(VC::OuterPosition(pos));
+            }
+            if now_size.is_none_or(|z| (z - size).length() * ppp > 1.0) {
+                c.send_viewport_cmd(VC::InnerSize(size));
+            }
+            dashes(ui);
+        });
     }
 }
 
@@ -461,6 +494,18 @@ mod tests {
             border_strips(&g)
                 .iter()
                 .all(|t| t.x + t.w <= 1920 && t.y + t.h <= 1080)
+        );
+    }
+
+    #[test]
+    fn at_adds_the_origin() {
+        // A monitor left of the primary: the image starts at desktop x = -1920.
+        assert_eq!(at((-1920, 0), 2020, 10, 1.25), pos2(80.0, 8.0));
+        assert_eq!(at((0, 0), 100, 50, 1.0), pos2(100.0, 50.0));
+        assert_eq!(at((5, -7), 0, 7, 1.0), pos2(5.0, 0.0));
+        assert_eq!(
+            Geo::new(r(0, 0, 10, 10), m(0, 0, 10, 10), None).origin,
+            (0, 0)
         );
     }
 

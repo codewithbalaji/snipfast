@@ -938,6 +938,11 @@ impl RecState {
         }
     }
 
+    /// The desktop position of the image's top-left corner (see `Geo::origin`).
+    pub fn origin(&self) -> (i32, i32) {
+        self.geo.origin
+    }
+
     /// The dashed border around the area: while the bar is Armed or recording, never once it is saving or done.
     pub fn border(&self) -> Vec<PxRect> {
         match self.step {

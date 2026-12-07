@@ -322,7 +322,7 @@ impl eframe::App for App<'_> {
                 if crate::record::ui(st, ui) {
                     ctx.send_viewport_cmd(VC::Close);
                 }
-                crate::recbar::show_border(&ctx, &st.border());
+                crate::recbar::show_border(&ctx, &st.border(), st.origin());
                 self.out.exit = st.exit_code();
                 None
             }
