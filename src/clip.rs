@@ -6,6 +6,7 @@
 use arboard::{Clipboard, ImageData};
 use image::RgbaImage;
 use std::borrow::Cow;
+use std::num::NonZeroU32;
 
 #[cfg(target_os = "linux")]
 type Serving = std::thread::JoinHandle<Result<(), String>>;
@@ -21,7 +22,18 @@ pub struct Clip {
     /// Linux: set when the thread starts; a text thread that fails leaves `owns` false, which is the safe side.
     /// Windows: set only after the copy succeeded.
     text_last: bool,
+    /// Windows: the clipboard sequence number just after our last successful copy. `owns` compares it with the current one.
+    #[cfg(windows)]
+    seq: Option<NonZeroU32>,
 }
+
+const CHANGED: &str =
+    "The clipboard changed in another app, so the snip was not copied. Press Copy to copy it.";
+
+/// Data of the private marker formats (cloud / history / monitor exclusions). Must be 4 bytes: clipboard-win writes
+/// nothing for empty data, which would leave the format unmarked.
+#[cfg_attr(not(windows), allow(dead_code))]
+const MARK: [u8; 4] = 0u32.to_le_bytes();
 
 /// What a copy puts on the clipboard.
 enum Payload {
@@ -40,7 +52,7 @@ fn image_data(img: Cow<RgbaImage>) -> ImageData<'static> {
 
 /// Set the payload and, on Linux, block serving it until another app replaces it.
 /// `history == false` asks clipboard managers (Linux) / Windows clipboard history not to keep it.
-/// Windows cloud sync is always excluded (S1).
+/// Windows cloud sync is always excluded (S1). Windows images go through `set_image_windows` instead.
 fn set(p: Payload, history: bool) -> Result<(), String> {
     let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
@@ -62,6 +74,96 @@ fn set(p: Payload, history: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Windows image copy in one clipboard session. arboard's image path writes no exclusion markers and opens the
+/// clipboard twice, so Win+V and cloud sync would see the snip. `expect` (automatic copies): only replace the
+/// clipboard if its sequence number is still ours, checked with the clipboard open so nobody can change it meanwhile.
+#[cfg(windows)]
+fn set_image_windows(
+    d: &ImageData,
+    history: bool,
+    expect: Option<NonZeroU32>,
+) -> Result<(), String> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    // Everything that can fail without touching the clipboard happens before it is opened.
+    let fmt = |n: &str| {
+        clipboard_win::register_format(n)
+            .map(NonZeroU32::get)
+            .ok_or_else(|| format!("Could not register the {n} clipboard format"))
+    };
+    let mut marks = vec![fmt("CanUploadToCloudClipboard")?];
+    if !history {
+        marks.push(fmt("CanIncludeInClipboardHistory")?);
+        marks.push(fmt("ExcludeClipboardContentFromMonitorProcessing")?);
+    }
+    let png_f = fmt("PNG")?;
+    let (w, h) = (
+        u32::try_from(d.width).map_err(|_| "The image is too large for the clipboard.")?,
+        u32::try_from(d.height).map_err(|_| "The image is too large for the clipboard.")?,
+    );
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&d.bytes, w, h, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("Could not encode the image: {e}"))?;
+    let dib = dibv5(w, h, &d.bytes).ok_or("The image is too large for the clipboard.")?;
+
+    let _open = clipboard_win::Clipboard::new_attempts(5)
+        .map_err(|e| format!("The clipboard is busy: {e}"))?;
+    if expect.is_some() && clipboard_win::raw::seq_num() != expect {
+        return Err(CHANGED.into());
+    }
+    // Markers first: if a data write and the cleanup after it both fail, the image cannot be left on the clipboard
+    // unmarked. PNG before CF_DIBV5 as arboard does. The markers are private registered formats; consumers that
+    // read formats by position are not verified.
+    // shortcut: our own writer instead of arboard's; delete it once an arboard release marks images (upstream issue).
+    let write = || -> clipboard_win::SysResult<()> {
+        clipboard_win::raw::empty()?;
+        for f in &marks {
+            clipboard_win::raw::set_without_clear(*f, &MARK)?;
+        }
+        clipboard_win::raw::set_without_clear(png_f, &png)?;
+        clipboard_win::raw::set_without_clear(clipboard_win::formats::CF_DIBV5, &dib)
+    };
+    write().map_err(|e| {
+        let _ = clipboard_win::raw::empty();
+        format!("Copy failed: {e}")
+    })
+}
+
+/// BITMAPV5HEADER + bottom-up BGRA rows, the same bytes arboard writes for CF_DIBV5. None if the size does not fit.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn dibv5(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let (wi, hi) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if rgba.len() != len {
+        return None;
+    }
+    let size = u32::try_from(len).ok()?;
+    #[rustfmt::skip]
+    let header: [u32; 31] = [
+        124, wi as u32, hi as u32, 0x0020_0001, // size, width, +height (bottom-up), planes 1 | 32 bpp
+        3, size, 0, 0, 0, 0,                    // BI_BITFIELDS, image size, pels per meter x2, colors used, important
+        0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000, // R G B A masks
+        0x7352_4742,                            // LCS_sRGB
+        0, 0, 0, 0, 0, 0, 0, 0, 0,              // endpoints (ignored for sRGB)
+        0, 0, 0,                                // gamma
+        4, 0, 0, 0,                             // LCS_GM_IMAGES, profile data, profile size, reserved
+    ];
+    let mut o = Vec::with_capacity(124 + len);
+    o.extend(header.iter().flat_map(|x| x.to_le_bytes()));
+    for row in rgba.chunks_exact(w as usize * 4).rev() {
+        for px in row.as_chunks::<4>().0 {
+            o.extend([px[2], px[1], px[0], px[3]]);
+        }
+    }
+    Some(o)
+}
+
+/// Whether the clipboard is still the one our last copy made: not text, we copied, and nothing changed it since.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn owned(text_last: bool, ours: Option<NonZeroU32>, now: Option<NonZeroU32>) -> bool {
+    !text_last && ours.is_some() && ours == now
+}
+
 impl Clip {
     /// Track a new serving thread. Errors from older, ended copies are dropped: they must not mark this one failed.
     #[cfg(target_os = "linux")]
@@ -75,26 +177,41 @@ impl Clip {
     /// Linux: starts a serving thread and returns at once. Earlier threads stay in the list: arboard may end either
     /// one first when we set again in-process, and `wait_exit` must join whichever still serves.
     /// Failures show up later through `take_error`.
-    pub fn copy(&mut self, img: Cow<RgbaImage>, history: bool) -> Result<(), String> {
-        self.copy_payload(Payload::Image(image_data(img)), history)
+    /// Windows: synchronous. `auto` (idle and flush copies) may only replace our own last copy; otherwise Err(CHANGED).
+    /// The first copy and the explicit Copy pass false. Linux ignores it (`owns` is checked by the caller).
+    pub fn copy(&mut self, img: Cow<RgbaImage>, history: bool, auto: bool) -> Result<(), String> {
+        self.copy_payload(Payload::Image(image_data(img)), history, auto)
     }
 
     /// Same rules as `copy` for text (clipboard history, Windows cloud exclusion). Never logged (S15).
     pub fn copy_text(&mut self, text: String, history: bool) -> Result<(), String> {
-        self.copy_payload(Payload::Text(text), history)
+        self.copy_payload(Payload::Text(text), history, false)
     }
 
-    fn copy_payload(&mut self, p: Payload, history: bool) -> Result<(), String> {
+    fn copy_payload(&mut self, p: Payload, history: bool, auto: bool) -> Result<(), String> {
         let text = matches!(p, Payload::Text(_));
         #[cfg(target_os = "linux")]
         {
+            // shortcut: Linux has the same narrow check-then-set gap; close it if a user reports an overwrite.
+            let _ = auto;
             self.start(text, std::thread::spawn(move || set(p, history)));
             Ok(())
         }
         #[cfg(windows)]
         {
-            set(p, history)?;
+            // Automatic copies only replace our own last copy; checked again with the clipboard open (locked).
+            let expect = if auto {
+                Some(self.seq.ok_or_else(|| CHANGED.to_string())?)
+            } else {
+                None
+            };
+            match p {
+                Payload::Image(d) => set_image_windows(&d, history, expect)?,
+                Payload::Text(_) => set(p, history)?, // arboard's text path applies the exclusions
+            }
             self.text_last = text;
+            // shortcut: read just after CloseClipboard, so a copy elsewhere in that instant would count as ours; recheck if reported.
+            self.seq = clipboard_win::raw::seq_num();
             Ok(())
         }
     }
@@ -112,8 +229,8 @@ impl Clip {
 
     /// True while a copy of ours is still the clipboard owner (Linux: a serving thread has not ended, which happens
     /// when another app takes the clipboard). Automatic copies check this so they never overwrite something the user
-    /// copied elsewhere, and false after a text copy so they never replace OCR text. Windows: otherwise always true
-    /// (not tracked; M3 replaces it with the clipboard sequence number).
+    /// copied elsewhere, and false after a text copy so they never replace OCR text. Windows: true while the clipboard
+    /// sequence number is still the one our last copy left.
     pub fn owns(&mut self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -121,7 +238,7 @@ impl Clip {
             !self.text_last && !self.serving.is_empty()
         }
         #[cfg(windows)]
-        !self.text_last
+        owned(self.text_last, self.seq, clipboard_win::raw::seq_num())
     }
 
     /// After `run_native`: keep serving the last copy until another app takes the clipboard.
@@ -201,6 +318,41 @@ mod tests {
             ptr,
             "an owned (cropped) image is not cloned"
         );
+    }
+
+    #[test]
+    fn dibv5_header_and_rows() {
+        let rgba: Vec<u8> = (0..16).collect(); // 2x2: row 0 = px 0,1; row 1 = px 2,3
+        let d = dibv5(2, 2, &rgba).unwrap();
+        let u32_at = |i: usize| u32::from_le_bytes(d[i..i + 4].try_into().unwrap());
+        assert_eq!(d.len(), 140);
+        assert_eq!((u32_at(0), u32_at(4), u32_at(8)), (124, 2, 2)); // size, width, height (+ = bottom-up)
+        assert_eq!(&d[12..16], &[1, 0, 32, 0]); // planes 1, bpp 32
+        assert_eq!((u32_at(16), u32_at(20)), (3, 16)); // BI_BITFIELDS, image size
+        assert_eq!(
+            [u32_at(40), u32_at(44), u32_at(48), u32_at(52)],
+            [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000]
+        );
+        assert_eq!(u32_at(56), 0x7352_4742); // LCS_sRGB
+        assert_eq!(u32_at(108), 4); // intent
+        assert_eq!(&d[124..128], &[10, 9, 8, 11]); // first output row = source bottom row, BGRA
+        assert_eq!(&d[132..136], &[2, 1, 0, 3]);
+        assert_eq!(dibv5(2, 2, &[0; 15]), None);
+    }
+
+    #[test]
+    fn mark_is_a_four_byte_zero_dword() {
+        assert_eq!(MARK, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn owned_needs_our_number_unchanged() {
+        let n = |v| NonZeroU32::new(v);
+        assert!(owned(false, n(5), n(5)));
+        assert!(!owned(false, n(5), n(6)), "changed since our copy");
+        assert!(!owned(true, n(5), n(5)), "text was last");
+        assert!(!owned(false, None, None), "no copy yet");
+        assert!(!owned(false, n(5), None), "no access to the number");
     }
 
     #[cfg(target_os = "linux")]

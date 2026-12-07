@@ -289,7 +289,7 @@ impl EditorState {
         };
         if cfg.auto_copy {
             // First auto-copy (M1): the unedited base (rev 0), with the user's history setting.
-            let res = clip.copy(Cow::Borrowed(&st.doc.base), cfg.clipboard_history);
+            let res = clip.copy(Cow::Borrowed(&st.doc.base), cfg.clipboard_history, false);
             st.note_copy(res, cfg.clipboard_history);
         }
         st
@@ -320,9 +320,10 @@ impl EditorState {
         render::flatten(&self.doc, self.rendered.as_ref().unwrap_or(&self.doc.base))
     }
 
-    /// Copy the current rev (see `flat`) to the clipboard.
-    fn copy_current(&mut self, ctx: &egui::Context, clip: &mut Clip, history: bool) {
-        let res = clip.copy(self.flat(ctx), history);
+    /// Copy the current rev (see `flat`) to the clipboard. `auto`: idle and flush copies, which on Windows only
+    /// replace our own last copy.
+    fn copy_current(&mut self, ctx: &egui::Context, clip: &mut Clip, history: bool, auto: bool) {
+        let res = clip.copy(self.flat(ctx), history, auto);
         self.note_copy(res, history);
     }
 
@@ -349,7 +350,7 @@ impl EditorState {
             self.copied,
             owns,
         ) {
-            self.copy_current(ctx, clip, history);
+            self.copy_current(ctx, clip, history, true);
         }
     }
 
@@ -951,7 +952,7 @@ pub fn ui(
         st.doc.rev,
         st.doc.changed.elapsed(),
     ) {
-        st.copy_current(&ctx, clip, false); // idle copies never ask to be kept in clipboard history
+        st.copy_current(&ctx, clip, false, true); // idle copies never ask to be kept in clipboard history
     } else if cfg.auto_copy && owns && st.copy_tried_rev != Some(st.doc.rev) {
         ctx.request_repaint_after(Duration::from_millis(250)); // wake up for the idle re-copy
     }
@@ -1056,7 +1057,7 @@ pub fn ui(
         copy,
     } = bar;
     if copy {
-        st.copy_current(&ctx, clip, cfg.clipboard_history);
+        st.copy_current(&ctx, clip, cfg.clipboard_history, false);
     }
     if st.tool == Tool::Crop && (apply || cancel) {
         if apply && let Some(r) = crop_to_apply(st.crop_draft, st.doc.crop()) {
