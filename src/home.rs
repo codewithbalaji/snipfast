@@ -98,15 +98,9 @@ fn delay_icon(d: u32) -> Icon {
     }
 }
 
-/// The shortcut pieces for the hint (see `daemon::hint_parts`; the window's own Ctrl+N where there is no daemon).
+/// The shortcut pieces for the hint (see `daemon::hint_parts`; the window's own Ctrl+N when there is no hotkey).
 pub fn hint_keys(hotkey: &str) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    return crate::daemon::hint_parts(hotkey);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = hotkey;
-        vec!["Ctrl".into(), "N".into()]
-    }
+    crate::daemon::hint_parts(hotkey)
 }
 
 /// `New`, the photo/video toggle and the two dropdowns. True when New was pressed. `window`: offer Window (see
@@ -232,7 +226,7 @@ pub fn ui(
                 );
             }
         });
-    crate::about::show(&ctx, &mut st.about, &st.keys.join("+"));
+    crate::about::show(&ctx, &mut st.about, &cfg.hotkey);
     settings_card(st, &ctx);
     #[cfg(target_os = "linux")]
     perm_card(st, &ctx, wayland_backend, handing_off);

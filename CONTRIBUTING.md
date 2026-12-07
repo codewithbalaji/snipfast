@@ -1,6 +1,6 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; the tray and recording are Linux only for now). Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; recording is Linux only for now). Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
@@ -20,8 +20,10 @@ cargo build --release
 ./target/release/snipfast                          # main window
 ./target/release/snipfast --capture                # rectangle snip
 ./target/release/snipfast --capture --mode window  # window | free | full | video
-./target/release/snipfast --daemon                 # Linux: tray icon and global hotkey
+./target/release/snipfast --daemon                 # tray icon and global hotkey
 ```
+
+On Windows a debug build's daemon shares the console it was started from (Ctrl+C there ends it). On Windows the main window starts a daemon from the same exe; choose Quit in its tray menu before rebuilding (Windows locks a running exe).
 
 Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool on Linux, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
 

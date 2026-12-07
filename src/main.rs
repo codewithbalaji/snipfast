@@ -12,7 +12,6 @@ mod brand;
 mod child;
 mod clip;
 mod config;
-#[cfg(target_os = "linux")]
 mod daemon;
 mod editor;
 mod export;
@@ -43,7 +42,7 @@ pub const EXIT_USAGE: u8 = 2; // bad args
 pub const EXIT_CAPTURE: u8 = 3; // capture failed
 pub const EXIT_UI: u8 = 4; // UI failed to start
 
-const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey (Linux)\n       snipfast --settings                                                     main window with Settings open\n       snipfast --help | --version";
+const USAGE: &str = "usage: snipfast [--mode rect|window|free|full|video] [--delay 0..30]            main window\n       snipfast --capture [--return] [--mode rect|window|free|full|video] [--delay 0..30]\n       snipfast --daemon                                                       tray and global hotkey\n       snipfast --settings                                                     main window with Settings open\n       snipfast --help | --version";
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,7 +80,7 @@ pub struct Args {
 pub enum Cmd {
     Home(Args),
     Capture(Args),
-    /// `--daemon`: resident process with a tray icon and a global hotkey (Linux).
+    /// `--daemon`: resident process with a tray icon and a global hotkey.
     Daemon,
     /// `--settings`: the main window with the Settings card open.
     Settings,
@@ -201,7 +200,6 @@ pub fn switch_args(mode: Mode, ret: bool) -> Vec<String> {
 }
 
 /// Args for a snip the daemon starts: no `--return` (nothing to return to), no delay. Only fixed strings (S12).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn daemon_args(mode: Mode) -> Vec<String> {
     ["--capture", "--mode", mode.as_str()]
         .map(String::from)
@@ -249,6 +247,12 @@ pub fn spawn_exe(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    #[cfg(windows)]
+    if daemon.is_some() {
+        // The hotkey or tray click gave this process the foreground right; pass it on (D6). Also fires when the main
+        // window starts the daemon itself, which is harmless.
+        crate::daemon::allow_foreground(child.id());
+    }
     let live = daemon.cloned();
     if let Some(l) = &live {
         l.fetch_add(1, SeqCst);
@@ -262,9 +266,8 @@ pub fn spawn_exe(
     Ok(())
 }
 
-/// Linux: the main window also starts the tray and hotkey daemon unless one holds the lock. Fire and forget: a failure
+/// The main window also starts the tray and hotkey daemon unless one holds the lock. Fire and forget: a failure
 /// only prints one fixed line, the window still opens.
-#[cfg(target_os = "linux")]
 fn start_daemon() {
     if daemon::running() {
         return;
@@ -493,7 +496,6 @@ fn run_home(args: Args, settings: bool) -> ExitCode {
         report(WINDOW_REFUSED);
         return ExitCode::from(EXIT_USAGE);
     }
-    #[cfg(target_os = "linux")]
     start_daemon();
     let mut clip = clip::Clip::default();
     let mut out = app::Outcome {
@@ -534,9 +536,9 @@ fn main() -> ExitCode {
     platform::startup();
     let cmd = parse_args(std::env::args().skip(1));
     // GUI paths never attach. --help/--version started from Win+R stay silent (no console to show them in).
-    // Daemon only while it is the Windows stub (prints and exits); WIN-2 must drop it from this list.
+    // --daemon never attaches (Ctrl+C in that terminal would end it); hotkey trouble shows in the tray tooltip.
     #[cfg(windows)]
-    if matches!(cmd, Err(_) | Ok(Cmd::Help | Cmd::Version | Cmd::Daemon)) {
+    if matches!(cmd, Err(_) | Ok(Cmd::Help | Cmd::Version)) {
         platform::attach_console();
     }
     match cmd {
@@ -566,13 +568,7 @@ fn main() -> ExitCode {
             true,
         ),
         Ok(Cmd::Capture(args)) => run_capture(args),
-        #[cfg(target_os = "linux")]
         Ok(Cmd::Daemon) => daemon::run(),
-        #[cfg(not(target_os = "linux"))]
-        Ok(Cmd::Daemon) => {
-            eprintln!("snipfast: the daemon is coming soon on Windows");
-            ExitCode::from(EXIT_USAGE)
-        }
     }
 }
 

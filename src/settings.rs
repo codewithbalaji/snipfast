@@ -220,7 +220,6 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
         if ui::switch(ui, &mut v, "Copy each snip to the clipboard").changed() {
             out = apply(st, Section::Snipping, |c| c.auto_copy = v);
         }
-        #[cfg(target_os = "linux")]
         if let Some(o) = start_mode_row(st, ui, p, &cur) {
             out = Some(o);
         }
@@ -265,9 +264,8 @@ fn controls(st: &mut SettingsState, ui: &mut Ui, p: &Palette, permission_row: bo
     out
 }
 
-/// Linux: the mode of snips the hotkey or the tray starts (the daemon reads it for each trigger). When the file says
+/// The mode of snips the hotkey or the tray starts (the daemon reads it for each trigger). When the file says
 /// Window but Window is not offered (history off on Wayland), the daemon opens Rectangle, and so does this row say.
-#[cfg(target_os = "linux")]
 fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config) -> Option<Out> {
     use crate::Mode;
     use crate::home::{WAYLAND_WINDOW_NOTE, mode_label};
@@ -285,6 +283,10 @@ fn start_mode_row(st: &mut SettingsState, ui: &mut Ui, p: &Palette, cur: &Config
                 Mode::Video,
             ] {
                 if m == Mode::Window && !crate::window_allowed(cur) {
+                    continue;
+                }
+                // shortcut: no recording on Windows yet; delete this line when it lands
+                if m == Mode::Video && !cfg!(target_os = "linux") {
                     continue;
                 }
                 let mut r = ui::menu_item(ui, None, mode_label(m), shown == m);
