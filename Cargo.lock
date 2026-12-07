@@ -3352,6 +3352,7 @@ version = "0.1.3"
 dependencies = [
  "arboard",
  "ashpd",
+ "clipboard-win",
  "eframe",
  "futures-util",
  "image",

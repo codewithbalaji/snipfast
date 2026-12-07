@@ -44,3 +44,5 @@ smithay-client-toolkit = { version = "0.19", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 xcap = "0.9"
+# Same version arboard pulls in; one-session image copy with clipboard exclusions, and the clipboard sequence number.
+clipboard-win = "5.5"
