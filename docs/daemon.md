@@ -11,7 +11,7 @@
 | Delayed snip > 3, 5, 10 seconds | the `default_mode` snip with `--delay 3`, `5` or `10` |
 | Record screen | `--capture --mode video` (you still drag, pick the save place and press Start) |
 | Open SnipFast | the main window (another process: a second window is possible) |
-| Settings... | `snipfast --settings`: the main window with the Settings card open |
+| Settings… | `snipfast --settings`: the main window with the Settings card open |
 | Quit | stops the daemon |
 
 Window and Full screen are not in the menu on purpose (see [privacy](privacy.md#daemon)). The menu never reads `config.toml` and never changes anything; settings are changed in the Settings card. `snipfast --settings` takes no other arguments. Submenus and the click behaviour (a left click may open the menu instead of starting a snip, with New snip as its first entry) are **not verified on GNOME's AppIndicator**.
@@ -48,7 +48,7 @@ There is no dialog: the daemon grabs the key itself (`hotkey`, default Super+Shi
 ## Good to know
 
 - **Do not use a custom shortcut and the daemon on the same key**: both would fire and you would get two overlays. Pick one. `hotkey = ""` turns the daemon's hotkey off (tray only). An invalid config also turns the default hotkey back on, and an invalid `hotkey` value falls back to the default with a message.
-- **Held key:** a trigger fires only after one second without another trigger, so holding the key (autorepeat) gives one snip. At most three snips started by the daemon may be alive at once (a snip lingers while it serves the clipboard), and at most three main or Settings windows; one more prints a line on stderr and does nothing. A flood of tray or portal events keeps the quiet period running, so it can only keep the hotkey from firing, nothing more.
+- **Held key:** a trigger fires only after one second without another trigger, so holding the key (autorepeat) gives one snip. At most three snips started by the daemon may be alive at once (a snip lingers while it serves the clipboard), and at most three main or Settings windows started from the tray; one more prints a line on stderr and does nothing. A flood of tray or portal events keeps the quiet period running, so it can only keep the hotkey from firing, nothing more.
 - **Activation token from the tray.** A tray click may also carry a token from the tray host (any program on the bus can supply one). It is checked (size, no NUL), goes only into the process that click starts, and is never printed or stored. GNOME sending one: not verified. Without one, the overlay may need a click before it takes keys; the hotkey passes a token on GNOME, and the mouse always works.
 - **After an `xdg-desktop-portal` restart the hotkey stops silently**, and a restarted daemon occasionally got no key events in testing (cause not known). If the hotkey does nothing, quit the daemon and start it again.
 - **Starting from a terminal:** snips started by the daemon inherit its stderr. If you close that terminal they may crash when they print. Start the daemon from autostart or with `setsid snipfast --daemon`.

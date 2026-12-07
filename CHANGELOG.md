@@ -6,9 +6,9 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Added
 
-- **Richer tray menu** (Linux): New snip, Snip > Rectangle / Freeform, Delayed snip > 3 / 5 / 10 seconds, Record screen, Open SnipFast, Settings... and Quit. A left click still starts New snip. The menu only starts SnipFast with fixed arguments; it never reads or writes the config. Window and Full screen are left out on purpose (docs/privacy.md). Submenus and click behaviour on GNOME are not checked yet.
+- **Richer tray menu** (Linux): New snip, Snip > Rectangle / Freeform, Delayed snip > 3 / 5 / 10 seconds, Record screen, Open SnipFast, Settings… and Quit. A left click still starts New snip. The menu only starts SnipFast with fixed arguments; it never reads or writes the config. Window and Full screen are left out on purpose (docs/privacy.md). Submenus and click behaviour on GNOME are not checked yet.
 - `snipfast --settings` opens the main window with the Settings card open (no other arguments).
-- The tray passes the tray host's activation token (if any) to the window it starts. GNOME sending one: not verified.
+- The tray passes the tray host's activation token (if any) to the snip or window that click starts. GNOME sending one: not verified.
 - The daemon allows at most three main or Settings windows at once, separate from the three-snip limit.
 
 ### Fixed
