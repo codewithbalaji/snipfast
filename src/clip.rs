@@ -27,6 +27,7 @@ pub struct Clip {
     seq: Option<NonZeroU32>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const CHANGED: &str =
     "The clipboard changed in another app, so the snip was not copied. Press Copy to copy it.";
 
