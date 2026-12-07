@@ -39,7 +39,7 @@ GStreamer still loads plugins from your own `~/.local/share/gstreamer-1.0/plugin
 ## Window list, activation token, saving
 
 - **Window list (X11, Windows).** Window rectangles are read once at capture time and used only to highlight and cut from the frozen screenshot. No titles, names or process ids are read, stored or printed. xcap (Windows) reads such data internally while it lists windows, but SnipFast never asks for it.
-- **Activation token.** To give the new window keyboard focus, `+ New` asks the desktop for a one-time activation token and passes it to the new process in `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`. It is used once, never printed or stored, and removed from every other child's environment.
+- **Activation token.** To give the new window keyboard focus, `+ New` asks the desktop for a one-time activation token and passes it to the new process in `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`. It is used once, never printed or stored, and removed from every other child's environment. A tray click may also carry a token from the tray host (any program on the bus can supply one). It is checked (size, no NUL), goes only into the process that click starts, and is never printed or stored. GNOME sending one: not verified.
 - **Saving.** See the [guide](guide.md#saving): atomic rename, no overwrite of an existing name.
 
 ## Screenshot permission
@@ -48,9 +48,9 @@ On your click, SnipFast sets or removes its own entry in the desktop permission 
 
 ## Daemon
 
-It reads no image or clipboard data and opens no window. It starts only the saved, checked path of its own binary with fixed arguments (never a shell, and the hotkey text never reaches a command line). The activation token the portal sends goes only into the environment of the snip it starts, is dropped when a trigger does not fire, and is never printed or stored. The lock file `$XDG_RUNTIME_DIR/snipfast-daemon.lock` (else `~/.local/state/snipfast/daemon.lock`) is empty and 0600.
+It reads no image or clipboard data and opens no window. It starts only the saved, checked path of its own binary with fixed arguments (never a shell, and the hotkey text never reaches a command line). The activation token the portal or the tray host sends (a tray host may send one; any program on the bus can supply one) is checked (size, no NUL), goes only into the environment of the process that trigger starts, is dropped when a trigger does not fire, and is never printed or stored. GNOME sending a tray token: not verified. The lock file `$XDG_RUNTIME_DIR/snipfast-daemon.lock` (else `~/.local/state/snipfast/daemon.lock`) is empty and 0600.
 
-There is no socket: any program of yours on the same session bus can press "New snip" or Quit through the tray or the portal. With `default_mode = "full"` and `auto_copy = true` such a trigger copies the whole screen to the clipboard without a click and, with the screenshot permission granted, no portal prompt (the editor window is visible). That is accepted.
+There is no socket: any program of yours that can reach the session bus, including sandboxed apps allowed to use `org.kde.*` names, can press any tray item (New snip, Delayed snip, Record screen, Open SnipFast, Settings, Quit) or the portal shortcut. No tray item puts the screen on the clipboard or on disk by itself: Window and Full screen are deliberately not in the menu, and Record screen still needs your drag, the save dialog and Start. With `default_mode = "full"` and `auto_copy = true` such a trigger copies the whole screen to the clipboard without a click and, with the screenshot permission granted, no portal prompt (the editor window is visible). That is accepted.
 
 ## Reporting a problem
 

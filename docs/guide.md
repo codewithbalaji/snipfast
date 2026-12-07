@@ -13,6 +13,7 @@ snipfast --capture --mode full     # whole desktop, opens the preview directly
 snipfast --capture --delay 5       # capture 5 s later (0..30), e.g. to catch a menu
 snipfast --capture --mode video    # Linux: record an area to an MP4 (see recording.md)
 snipfast --daemon                  # Linux: tray icon and global hotkey (see daemon.md)
+snipfast --settings                # main window with Settings open (no other arguments)
 ```
 
 From a source build, use `./target/release/snipfast`.

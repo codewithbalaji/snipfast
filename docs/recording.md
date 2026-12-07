@@ -60,7 +60,7 @@ The remembered choice only works because SnipFast registers its app id with the 
 
 ## The hotkey cannot record by itself
 
-With `default_mode = "video"` the hotkey or tray only opens the area picker. A recording always needs your drag, the save dialog and your Start click. There is no flag to start a recording without them.
+With `default_mode = "video"` the hotkey or tray only opens the area picker, and so does the tray's Record screen entry. A recording always needs your drag, the save dialog and your Start click. There is no flag to start a recording without them.
 
 ## Privacy
 

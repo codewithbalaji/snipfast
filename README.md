@@ -65,7 +65,7 @@ On Wayland you need a working `xdg-desktop-portal` with a Screenshot backend (xd
 2. Press **New** (or Ctrl+N). Drag over what you want. Esc cancels. The snip is copied to the clipboard right away, and the editor opens.
 3. Mark it up, press **Text** to copy the words out of it, then Copy (Ctrl+C) or Save (Ctrl+S).
 
-For the hotkey and the tray icon, run `snipfast --daemon`. Super+Shift+S then starts a snip; the tray menu has "New snip" and Quit. Opening SnipFast from the app grid starts the daemon too. Setup, autostart and a shortcut without the daemon are in [docs/daemon.md](docs/daemon.md).
+For the hotkey and the tray icon, run `snipfast --daemon`. Super+Shift+S then starts a snip; the tray menu has New snip, Snip, Delayed snip, Record screen, Open SnipFast, Settings and Quit. Opening SnipFast from the app grid starts the daemon too. Setup, autostart and a shortcut without the daemon are in [docs/daemon.md](docs/daemon.md).
 
 To record, choose **Video** instead of the photo mode and drag an area (or pick Screen). A small floating bar appears next to it: turn the microphone or system sound on if you want them, press Start, choose where to save the `.mp4`. While recording the bar can shrink to a small pill. See [Recording](docs/recording.md).
 
