@@ -53,7 +53,8 @@ fn image_data(img: Cow<RgbaImage>) -> ImageData<'static> {
 
 /// Set the payload and, on Linux, block serving it until another app replaces it.
 /// `history == false` asks clipboard managers (Linux) / Windows clipboard history not to keep it.
-/// Windows cloud sync is always excluded (S1). Windows images go through `set_image_windows` instead.
+/// Windows cloud sync is always excluded (S1). Windows images go through `set_image_windows` instead, so on
+/// Windows `set` only receives text.
 fn set(p: Payload, history: bool) -> Result<(), String> {
     let mut cb = Clipboard::new().map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
@@ -65,14 +66,34 @@ fn set(p: Payload, history: bool) -> Result<(), String> {
     #[cfg(windows)]
     let set = {
         use arboard::SetExtWindows;
+        // arboard skips a marker whose format cannot be registered; register first and fail closed (as images do).
+        // shortcut: arboard writes the text before the markers, so a marker write that fails after it (a logic error
+        // per arboard) leaves the text unmarked; switch to our own writer like set_image_windows if that is ever reported.
+        format_id("CanUploadToCloudClipboard")?;
+        if !history {
+            format_id("CanIncludeInClipboardHistory")?;
+            format_id("ExcludeClipboardContentFromMonitorProcessing")?;
+        }
         let s = cb.set().exclude_from_cloud();
-        if history { s } else { s.exclude_from_history() }
+        if history {
+            s
+        } else {
+            s.exclude_from_history().exclude_from_monitoring()
+        }
     };
     match p {
         Payload::Image(data) => set.image(data),
         Payload::Text(t) => set.text(t),
     }
     .map_err(|e| e.to_string())
+}
+
+/// Registers (or looks up) a clipboard format by name.
+#[cfg(windows)]
+fn format_id(n: &str) -> Result<u32, String> {
+    clipboard_win::register_format(n)
+        .map(NonZeroU32::get)
+        .ok_or_else(|| format!("Could not register the {n} clipboard format"))
 }
 
 /// Windows image copy in one clipboard session. arboard's image path writes no exclusion markers and opens the
@@ -86,17 +107,12 @@ fn set_image_windows(
 ) -> Result<(), String> {
     use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
     // Everything that can fail without touching the clipboard happens before it is opened.
-    let fmt = |n: &str| {
-        clipboard_win::register_format(n)
-            .map(NonZeroU32::get)
-            .ok_or_else(|| format!("Could not register the {n} clipboard format"))
-    };
-    let mut marks = vec![fmt("CanUploadToCloudClipboard")?];
+    let mut marks = vec![format_id("CanUploadToCloudClipboard")?];
     if !history {
-        marks.push(fmt("CanIncludeInClipboardHistory")?);
-        marks.push(fmt("ExcludeClipboardContentFromMonitorProcessing")?);
+        marks.push(format_id("CanIncludeInClipboardHistory")?);
+        marks.push(format_id("ExcludeClipboardContentFromMonitorProcessing")?);
     }
-    let png_f = fmt("PNG")?;
+    let png_f = format_id("PNG")?;
     let (w, h) = (
         u32::try_from(d.width).map_err(|_| "The image is too large for the clipboard.")?,
         u32::try_from(d.height).map_err(|_| "The image is too large for the clipboard.")?,
@@ -349,6 +365,12 @@ mod tests {
     #[test]
     fn mark_is_a_four_byte_zero_dword() {
         assert_eq!(MARK, [0, 0, 0, 0]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn format_id_registers_a_marker() {
+        assert!(format_id("CanUploadToCloudClipboard").is_ok());
     }
 
     #[test]
