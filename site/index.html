@@ -66,9 +66,14 @@
   <h1>A fast, open source <span class="hl">snipping tool</span> for Linux and Windows</h1>
   <p class="lead">Snip any part of your screen, mark it up, copy the text out of it or record it. Works offline. Your screenshots stay on your computer.</p>
   <p class="cta">
-    <a class="btn primary" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb">Download .deb <small>Debian, Ubuntu · v{{VERSION}}</small></a>
-    <a class="btn" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-linux-x86_64.tar.gz">Download .tar.gz <small>other Linux · v{{VERSION}}</small></a>
-    <a class="btn" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-windows-x86_64.zip">Download .zip <small>Windows 10/11 · v{{VERSION}}</small></a>
+    <!-- A short list of links, so a popover with plain Tab order (not an ARIA menu); Esc and outside click close it natively. -->
+    <button class="btn primary" type="button" popovertarget="dl-menu">Download <small>v{{VERSION}} · Linux and Windows ▾</small></button>
+    <span id="dl-menu" class="dl-menu" popover="auto">
+      <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-windows-x86_64.zip">Windows <small>.zip · Windows 10/11, x64</small></a>
+      <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb">Debian, Ubuntu <small>.deb</small></a>
+      <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-linux-x86_64.tar.gz">Other Linux <small>.tar.gz</small></a>
+      <a href="https://github.com/codewithbalaji/snipfast/releases">All releases <small>checksums and older versions</small></a>
+    </span>
     <a class="btn ghost" href="https://github.com/codewithbalaji/snipfast">View source on GitHub</a>
   </p>
   <p class="note">Linux (Wayland and X11) · Windows 10 (1703 or later) and 11, x64 · MIT licence</p>
