@@ -6,17 +6,18 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ### Added
 
-- **Windows (x64; Windows 10 version 1703 or later, or Windows 11), early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). The tray and hotkey, text recognition and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness (which is why Windows 10 needs version 1703 or later) and looks up DLLs by name in System32 only, never next to the exe (not verified on a real machine yet). Checked with the release exe on Windows 11 (build 26300) at 125% with one monitor; Windows 10, other scales and several monitors are not verified (docs/limitations.md).
+- **Windows (x64; Windows 10 version 1703 or later, or Windows 11), early support:** rectangle, window, freeform and full-screen snips, the editor, copy and save, in a zip (unsigned; `SHA256SUMS` and build provenance like the Linux files). The tray and hotkey and video recording are not there yet. The release exe has no console window; `--help`, `--version` and usage errors use the parent console. The process asks for per-monitor DPI awareness (which is why Windows 10 needs version 1703 or later) and looks up DLLs by name in System32 only, never next to the exe (not verified on a real machine yet). Checked with the release exe on Windows 11 (build 26300) at 125% with one monitor; Windows 10, other scales and several monitors are not verified (docs/limitations.md).
+- **Windows: text recognition (the Text tool)** with the OCR engine that is part of Windows (Windows.Media.Ocr), inside the SnipFast process; no new dependency. It reads in the first language in your Windows language list that has text recognition. Not verified: the Text tool in the release exe, Windows 10, other scales and several monitors (docs/limitations.md).
 
 ### Fixed
 
+- Windows: copied OCR text with `clipboard_history = false` now also carries the clipboard-manager marker, and a copy fails instead of going out without its markers.
 - Windows: image copies now carry the cloud-sync exclusion and, with `clipboard_history = false` (and for the idle copies while you edit), the Win+V and clipboard-manager markers. Before, the image path set none of them. Checked on Windows 11 at 125%: Win+V lists the first and final copy but not the idle copies, and with `clipboard_history = false` none of them. Cloud sync itself and third-party clipboard managers: not verified on a real machine yet.
 - Windows: automatic copies no longer overwrite something you copied in another app while editing; SnipFast follows the clipboard sequence number, skips the copy and says so in the status line (checked on Windows 11 at 125%, including the discard prompt).
 - Windows: a script that starts `snipfast --capture` with stderr redirected no longer waits on an error window (checked on Windows 11: exit code 2, no window).
 
 ### Changed
 
-- Windows: the Text tool is disabled with the tooltip "Text recognition is coming soon on Windows".
 - CI runs the tests on Windows too.
 
 ## [0.1.3] - 2026-12-07

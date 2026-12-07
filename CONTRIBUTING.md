@@ -1,12 +1,12 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; the tray, OCR and recording are Linux only for now). Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; the tray and recording are Linux only for now). Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
 - **Offline.** No network code, no telemetry, no update checks, no cloud upload, no "share" features. A pull request that adds an HTTP, TLS, analytics or crash-reporting crate will be closed. `cargo deny check` and the review look for this.
 - **Small and fast.** One binary, a few seconds from key press to the overlay. Say what a new dependency costs in binary size and start time, and ask before you add one. Prefer the standard library and crates already in `Cargo.lock`.
-- **Private by default.** No history, no logs of content, no state files beyond what `SECURITY.md` lists. Helper programs (tesseract, GStreamer) run as hardened child processes and are never linked or bundled.
+- **Private by default.** No history, no logs of content, no state files beyond what `SECURITY.md` lists. Helper programs (tesseract, GStreamer) on Linux run as hardened child processes and are never linked or bundled; Windows OCR is the in-process OS engine.
 - **Our own design.** Don't copy another product's name, strings, icons or artwork.
 
 If you are unsure whether an idea fits, open a feature request first.
@@ -23,7 +23,7 @@ cargo build --release
 ./target/release/snipfast --daemon                 # Linux: tray icon and global hotkey
 ```
 
-Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
+Optional runtime tools (not needed to build or to run the unit tests): `tesseract-ocr` for the Text tool on Linux, and `gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` for recording. Tests that need them, a display or a session bus print `skipped: ...` and pass when they are missing.
 
 ## Checks before you open a pull request
 
