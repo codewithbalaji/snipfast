@@ -63,7 +63,7 @@ SnipFast does not link, bundle or redistribute these. If they are installed on y
 | Tesseract OCR (`tesseract`, with `eng` data) | Text tool (OCR), Linux | Apache-2.0 | System command, image on stdin, text on stdout |
 | GStreamer (`gst-launch-1.0`, `gst-inspect-1.0` and the PipeWire, good, bad and ugly plugin sets) | Screen recording, Linux | LGPL-2.1-or-later (plugins vary) | System command, started as a child process |
 | x264 (inside `gstreamer1.0-plugins-ugly`) | H.264 encoding | GPL-2.0-or-later | Runs inside the system GStreamer process; never linked into or shipped with SnipFast. Check the patent and licensing rules of your country before you distribute recordings made with it. |
-| Windows.Graphics.Capture and the Media Foundation H.264 encoder (part of Windows; the GPU vendor's encoder if present) | Screen recording, Windows | Microsoft Windows licence / driver licence | OS API, used in-process; not bundled |
+| Windows.Graphics.Capture, Windows audio (WASAPI) and the Media Foundation H.264 and AAC encoders (part of Windows; the GPU vendor's encoder if present) | Screen recording, Windows | Microsoft Windows licence / driver licence | OS API, used in-process; not bundled |
 | `setpriv` (util-linux) | Makes the recorder stop when SnipFast dies | GPL-2.0-or-later | System command |
 | xdg-desktop-portal and your desktop's backend | Screenshot, screen-cast and shortcut portals on Wayland | LGPL-2.1-or-later and others | D-Bus calls |
 

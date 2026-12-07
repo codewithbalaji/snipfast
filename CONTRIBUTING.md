@@ -1,6 +1,6 @@
 # Contributing to SnipFast
 
-Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; OCR is Linux only for now; recording on Windows has no sound yet). Please read the product boundaries first: they decide what gets merged.
+Thanks for helping. SnipFast is a small, offline screenshot, annotation, OCR and screen-recording app for Linux (Wayland and X11), written in Rust with egui, with early Windows support (Windows 10 version 1703 or later, or Windows 11, x64; OCR is Linux only for now; recording on Windows has sound that is not yet checked on real hardware). Please read the product boundaries first: they decide what gets merged.
 
 ## Product boundaries
 
