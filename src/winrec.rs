@@ -327,7 +327,7 @@ struct Writer {
 /// writer and the byte stream are released).
 fn open_writer(_l: &Loaded, path: &Path, mode: MF_FILE_OPENMODE, w: u32, h: u32) -> R<Writer> {
     let mut made = false; // MFCreateFile succeeded: the file exists from now on
-    build(path, mode, w, h, &mut made).map_err(|e| {
+    build(_l, path, mode, w, h, &mut made).map_err(|e| {
         if made {
             let _ = std::fs::remove_file(path);
             return if e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
@@ -346,6 +346,7 @@ fn open_writer(_l: &Loaded, path: &Path, mode: MF_FILE_OPENMODE, w: u32, h: u32)
 }
 
 fn build(
+    _l: &Loaded,
     path: &Path,
     mode: MF_FILE_OPENMODE,
     w: u32,
@@ -367,6 +368,8 @@ fn build(
             &MF_TRANSCODE_CONTAINERTYPE,
             &MFTranscodeContainerType_FMPEG4,
         )?;
+        // D9: DriverStore encoder helpers load under 0x800; never widen DependentLoadFlags; set this to 0 to turn hardware
+        // encoding off.
         attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
         let writer = MFCreateSinkWriterFromURL(PCWSTR::null(), &bytes, &attrs)?;
 
@@ -541,6 +544,7 @@ fn open(job: &Job) -> R<Session> {
     // An unknown program folder fails closed, like a planted DLL in it.
     let exe = std::env::current_exe().map_err(|_| NO_EXE)?;
     let dir = exe.parent().ok_or(NO_EXE)?;
+    // shortcut: TOCTOU against a file planted after the check; a registry pre-check needs unsafe or a new crate.
     if let Some(n) = crate::platform::planted(dir, &PLANTED) {
         return Err(format!(
             "Recording is off: remove {n} from the SnipFast folder"
@@ -886,19 +890,29 @@ mod tests {
     }
 
     // ---- real screen and encoder: run with `cargo test winrec -- --ignored --test-threads=1` -----------------------
-    // They capture monitor 0 for a moment (nothing is read back to the test) and write only into a temp folder that is
-    // deleted afterwards. The CI runner is a server SKU without a desktop, so none of them run by default.
+    // They capture monitor 0 for a moment. What is recorded exists only in an MP4 in a temp folder; `Tmp` deletes that
+    // folder when the test ends, also when an assert fails. The CI runner is a server SKU without a desktop, so none of
+    // them run by default.
 
     fn init() {
         static START: Once = Once::new();
         START.call_once(crate::platform::startup); // DPI awareness and DLL directories, as in main
     }
 
-    fn temp(tag: &str) -> PathBuf {
+    /// A temp folder that is removed when this drops (declare it first in a test, so it drops last).
+    struct Tmp(PathBuf);
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp(tag: &str) -> Tmp {
         let d = std::env::temp_dir().join(format!("snipfast-winrec-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        Tmp(d)
     }
 
     /// Monitor 0 as xcap sees it: (desktop x, desktop y, w, h).
@@ -941,7 +955,7 @@ mod tests {
     fn record_for(secs: u64, cursor: bool, tag: &str) {
         init();
         let d = temp(tag);
-        let f = d.join("t.mp4");
+        let f = d.0.join("t.mp4");
         let rx = start_job(job(&f, cursor, false, false));
         let mut rec = rx.recv_timeout(Duration::from_secs(15)).unwrap().unwrap();
         let t = Instant::now();
@@ -956,7 +970,6 @@ mod tests {
         assert_eq!(&b[4..8], b"ftyp");
         assert!(b.windows(4).any(|w| w == b"moof"), "not fragmented");
         drop(rec);
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -976,13 +989,12 @@ mod tests {
     fn appended_existing_is_refused() {
         init();
         let d = temp("exists");
-        let f = d.join("t.mp4");
+        let f = d.0.join("t.mp4");
         std::fs::write(&f, b"keep").unwrap();
         let rx = start_job(job(&f, true, true, false));
         let res = rx.recv_timeout(Duration::from_secs(15)).unwrap();
         assert_eq!(res.err().as_deref(), Some(EXISTS));
         assert_eq!(std::fs::read(&f).unwrap(), b"keep");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -990,12 +1002,11 @@ mod tests {
     fn cancel_before_start_leaves_no_file() {
         init();
         let d = temp("cancel");
-        let f = d.join("t.mp4");
+        let f = d.0.join("t.mp4");
         let rx = start_job(job(&f, true, false, true));
         let res = rx.recv_timeout(Duration::from_secs(15)).unwrap();
         assert_eq!(res.err().as_deref(), Some(crate::record::CANCELLED));
         assert!(!f.exists());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Duration in seconds from the mvhd box (version 0 or 1).
@@ -1016,7 +1027,7 @@ mod tests {
     fn writer_fills_still_gaps() {
         init();
         let d = temp("gaps");
-        let f = d.join("g.mp4");
+        let f = d.0.join("g.mp4");
         let l = load().unwrap();
         let (dev, ctx, _) = device(&l).unwrap();
         let tex = staging(&l, &dev, 64, 64).unwrap();
@@ -1027,7 +1038,106 @@ mod tests {
         finalize(&l, &wr).unwrap();
         drop(wr);
         let secs = mvhd_seconds(&std::fs::read(&f).unwrap());
-        std::fs::remove_dir_all(&d).unwrap();
         assert!((3.0..3.1).contains(&secs), "duration {secs}");
+    }
+
+    /// A writer that was opened and then given up: the file this call made must be gone (the byte stream is released
+    /// first). If Media Foundation still held the file, remove_file would fail and an empty file would be left.
+    #[test]
+    #[ignore = "uses Media Foundation"]
+    fn discard_removes_the_new_file() {
+        init();
+        let d = temp("discard");
+        let f = d.0.join("d.mp4");
+        let l = load().unwrap();
+        let wr = open_writer(&l, &f, MF_OPENMODE_FAIL_IF_EXIST, 64, 64).unwrap();
+        assert!(f.exists());
+        discard(wr, &f);
+        assert!(!f.exists(), "the file is still there");
+    }
+
+    /// The no-frame end of `record`: Finalize without samples (its result does not matter), release, remove.
+    #[test]
+    #[ignore = "uses Media Foundation"]
+    fn finalize_without_samples_then_remove() {
+        init();
+        let d = temp("nosamples");
+        let f = d.0.join("n.mp4");
+        let l = load().unwrap();
+        let wr = open_writer(&l, &f, MF_OPENMODE_FAIL_IF_EXIST, 64, 64).unwrap();
+        let _ = finalize(&l, &wr);
+        drop(wr);
+        std::fs::remove_file(&f).expect("Media Foundation still holds the file");
+        assert!(!f.exists());
+    }
+
+    // ---- the handle, with hand-made channels (no Media Foundation) -----------------------------------------------
+
+    fn handle(path: PathBuf) -> (Recorder, Sender<R<()>>, Arc<AtomicU64>, Receiver<()>) {
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let frames = Arc::new(AtomicU64::new(0));
+        let rec = Recorder {
+            path,
+            since: Instant::now(),
+            stop: Some(stop_tx),
+            done: done_rx,
+            end: None,
+            frames: frames.clone(),
+        };
+        (rec, done_tx, frames, stop_rx)
+    }
+
+    #[test]
+    fn poll_follows_the_worker() {
+        let (mut rec, done_tx, _, stop_rx) = handle(PathBuf::from("none.mp4"));
+        assert_eq!(rec.poll(), None, "worker still running");
+        assert!(matches!(stop_rx.try_recv(), Err(TryRecvError::Empty)));
+        rec.stop();
+        assert!(matches!(
+            stop_rx.try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        drop(done_tx); // the worker is gone without a result
+        assert_eq!(rec.poll(), Some(Err(UNEXPECTED.to_string())));
+        assert_eq!(rec.poll(), Some(Err(UNEXPECTED.to_string())), "kept");
+        let (mut rec, done_tx, _, _) = handle(PathBuf::from("none.mp4"));
+        done_tx.send(Ok(())).unwrap();
+        assert_eq!(rec.poll(), Some(Ok(())));
+    }
+
+    #[test]
+    fn kill_makes_drop_return_at_once() {
+        let (mut rec, done_tx, _, _) = handle(PathBuf::from("none.mp4"));
+        rec.kill();
+        assert_eq!(rec.poll(), Some(Err(GAVE_UP.to_string())));
+        let t = Instant::now();
+        drop(rec); // the worker (done_tx) is still alive: Drop must not wait for it
+        assert!(
+            t.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
+        drop(done_tx);
+    }
+
+    #[test]
+    fn bytes_is_zero_until_a_frame_was_written() {
+        let d = temp("bytes");
+        let f = d.0.join("b.mp4");
+        std::fs::write(&f, b"abcde").unwrap();
+        let (rec, done_tx, frames, _) = handle(f.clone());
+        drop(done_tx);
+        assert_eq!(rec.bytes(), 0, "a file exists but no frame was written");
+        frames.store(1, Relaxed);
+        assert_eq!(rec.bytes(), 5);
+        std::fs::write(&f, b"").unwrap();
+        assert_eq!(rec.bytes(), 1, "at least 1 once a frame was written");
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(
+            rec.bytes(),
+            1,
+            "a frame was written, the size is just unknown"
+        );
     }
 }

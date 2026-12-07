@@ -1115,14 +1115,18 @@ fn ended(
     use crate::winrec::GAVE_UP;
     if bytes == 0 {
         return Err(match end {
-            _ if stopped && up < NO_VIDEO_AFTER => "Recording too short".into(),
+            // A real error first: it says more than "too short".
             Err(e) if e != GAVE_UP => e,
-            _ => "No video arrived from the screen".into(),
+            Err(_) => "The recorder did not finish in time and no video had arrived yet".into(),
+            Ok(()) if stopped && up < NO_VIDEO_AFTER => "Recording too short".into(),
+            Ok(()) => "No video arrived from the screen".into(),
         });
     }
     match end {
         // The window stopped waiting: what was written is a fragmented file that still plays.
-        Err(e) if e == GAVE_UP => Ok(format!("Saved {name}, but the last second may be missing")),
+        Err(e) if e == GAVE_UP => Ok(format!(
+            "Saved {name}, but the recorder did not finish in time; the last second may be missing"
+        )),
         Err(e) => Err(format!("{e}. {name} keeps what was recorded before")),
         Ok(()) if stopped => Ok(format!("Saved {name}")),
         Ok(()) => Ok(format!(
@@ -1982,10 +1986,15 @@ mod tests {
             Err("No video arrived from the screen".into())
         );
         assert_eq!(e(Err("boom".into()), 0, 9, true), Err("boom".into()));
-        assert_eq!(
-            e(Err(GAVE_UP.into()), 0, 9, true),
-            Err("No video arrived from the screen".into())
-        );
+        // A real error wins over "too short".
+        assert_eq!(e(Err("boom".into()), 0, 0, true), Err("boom".into()));
+        // The window gave up waiting before any frame: its own text, not "no video".
+        for up in [0, 9] {
+            assert_eq!(
+                e(Err(GAVE_UP.into()), 0, up, true),
+                Err("The recorder did not finish in time and no video had arrived yet".into())
+            );
+        }
         // An error after data was written keeps the file; the window gave up waiting: still saved.
         assert_eq!(
             e(Err("boom".into()), 5, 9, true),
@@ -1993,7 +2002,10 @@ mod tests {
         );
         assert_eq!(
             e(Err(GAVE_UP.into()), 5, 9, true),
-            Ok("Saved a.mp4, but the last second may be missing".into())
+            Ok(
+                "Saved a.mp4, but the recorder did not finish in time; the last second may be missing"
+                    .into()
+            )
         );
     }
 
