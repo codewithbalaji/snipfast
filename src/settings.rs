@@ -150,7 +150,9 @@ pub fn show(st: &mut SettingsState, ctx: &Context, permission_row: bool) -> Opti
             if let Some(why) = st.banner {
                 banner(ui, p, why);
             }
-            let max_h = (ctx.content_rect().height() - 150.0).max(160.0);
+            // Card chrome and the notice (when there is one) stay outside the scroll area.
+            let chrome = if st.banner.is_some() { 230.0 } else { 150.0 };
+            let max_h = (ctx.content_rect().height() - chrome).max(160.0);
             egui::ScrollArea::vertical()
                 .max_height(max_h)
                 .auto_shrink([false, true])
