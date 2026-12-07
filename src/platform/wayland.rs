@@ -80,6 +80,7 @@ pub fn capture(interactive: bool) -> Result<Shot, CaptureError> {
         monitors,
         logical,
         windows: None,
+        origin: (0, 0),
     })
 }
 

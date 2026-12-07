@@ -21,13 +21,13 @@ mod overlay;
 #[cfg(target_os = "linux")]
 mod perm;
 mod platform;
-#[cfg(target_os = "linux")]
 mod recbar;
-#[cfg(target_os = "linux")]
 mod record;
 mod settings;
 mod shot;
 mod ui;
+#[cfg(windows)]
+mod winrec;
 
 /// Must match the .desktop file name (assets/): the portal looks the app up by it and GNOME links windows to the icon by it.
 pub const APP_ID: &str = "io.github.codewithbalaji.SnipFast";

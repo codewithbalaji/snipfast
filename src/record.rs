@@ -12,6 +12,8 @@ use crate::daemon::{private_dir, valid_token};
 use crate::recbar::{self, Geo};
 use crate::shot::{MonRect, PxRect};
 use crate::ui;
+#[cfg(windows)]
+use crate::winrec::{Recorder, start_job};
 use eframe::egui::{self, ViewportCommand as VC};
 #[cfg(target_os = "linux")]
 use std::ffi::OsString;
@@ -738,6 +740,9 @@ pub(crate) struct Job {
     /// Draw the mouse cursor into the video (Settings > Show the mouse cursor).
     pub(crate) cursor: bool,
     pub(crate) cancel: Arc<AtomicBool>,
+    /// Desktop position of the image's top-left corner (`Shot::origin`): `mon` + `origin` is where the monitor is.
+    #[cfg(windows)]
+    pub(crate) origin: (i32, i32),
 }
 
 /// Polls `/proc/<pid>/exe` until it is the trusted gst-launch. The recorder thread must not end (and a stop must
@@ -1054,6 +1059,8 @@ fn job_for(
         audio,
         cursor,
         cancel,
+        #[cfg(windows)]
+        origin: geo.origin,
     }
 }
 
@@ -1081,6 +1088,47 @@ fn finish(rec: &mut Recorder, status: ExitStatus, stopped: bool) -> Result<Strin
         stopped,
         &file_name(&rec.path),
     )
+}
+
+/// Windows: `end` is what the worker reported (Ok also when the recording ended by itself, see D22).
+#[cfg(windows)]
+fn finish(rec: &mut Recorder, end: Result<(), String>, stopped: bool) -> Result<String, String> {
+    ended(
+        end,
+        rec.bytes(),
+        rec.elapsed(),
+        stopped,
+        &file_name(&rec.path),
+    )
+}
+
+/// What the window says when the recorder has ended. `stopped`: we asked it to stop. `bytes` is 0 until a frame was
+/// written, so 0 means the file was removed.
+#[cfg(windows)]
+fn ended(
+    end: Result<(), String>,
+    bytes: u64,
+    up: Duration,
+    stopped: bool,
+    name: &str,
+) -> Result<String, String> {
+    use crate::winrec::GAVE_UP;
+    if bytes == 0 {
+        return Err(match end {
+            _ if stopped && up < NO_VIDEO_AFTER => "Recording too short".into(),
+            Err(e) if e != GAVE_UP => e,
+            _ => "No video arrived from the screen".into(),
+        });
+    }
+    match end {
+        // The window stopped waiting: what was written is a fragmented file that still plays.
+        Err(e) if e == GAVE_UP => Ok(format!("Saved {name}, but the last second may be missing")),
+        Err(e) => Err(format!("{e}. {name} keeps what was recorded before")),
+        Ok(()) if stopped => Ok(format!("Saved {name}")),
+        Ok(()) => Ok(format!(
+            "Recording stopped (the screen changed or was disconnected). Saved {name}"
+        )),
+    }
 }
 
 /// Longest line of text in the bar (a result or an error): it wraps here, so the window size does not depend on itself.
@@ -1136,25 +1184,28 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                 .clicked();
                 let dim = ui::pal(ui.visuals()).text_dim;
                 ui.label(egui::RichText::new(hint).size(12.0).color(dim));
-                ui::separator(ui);
-                recbar::toggle(
-                    ui,
-                    &mut audio.mic,
-                    recbar::MIC,
-                    (
-                        "Microphone is on (click to turn off)",
-                        "Microphone is off (click to record it)",
-                    ),
-                );
-                recbar::toggle(
-                    ui,
-                    &mut audio.sys,
-                    recbar::SPEAKER,
-                    (
-                        "System sound is on (click to turn off)",
-                        "System sound is off (click to record it)",
-                    ),
-                );
+                // shortcut: no sound on Windows until 4b
+                if cfg!(target_os = "linux") {
+                    ui::separator(ui);
+                    recbar::toggle(
+                        ui,
+                        &mut audio.mic,
+                        recbar::MIC,
+                        (
+                            "Microphone is on (click to turn off)",
+                            "Microphone is off (click to record it)",
+                        ),
+                    );
+                    recbar::toggle(
+                        ui,
+                        &mut audio.sys,
+                        recbar::SPEAKER,
+                        (
+                            "System sound is on (click to turn off)",
+                            "System sound is off (click to record it)",
+                        ),
+                    );
+                }
                 ui::separator(ui);
                 cancel = ui::icon_button(ui, ui::DISMISS, "Cancel (Esc)").clicked();
             });
@@ -1278,7 +1329,9 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                             .horizontal(|ui| {
                                 recbar::dot(ui, blink);
                                 recbar::time(ui, &t);
-                                recbar::audio_icons(ui, a, true);
+                                if cfg!(target_os = "linux") {
+                                    recbar::audio_icons(ui, a, true);
+                                }
                             })
                             .response;
                         let r = ui
@@ -1311,7 +1364,9 @@ pub fn ui(st: &mut RecState, ui: &mut egui::Ui) -> bool {
                         });
                         recbar::dot(ui, blink);
                         recbar::time(ui, &t);
-                        recbar::audio_icons(ui, a, false);
+                        if cfg!(target_os = "linux") {
+                            recbar::audio_icons(ui, a, false); // shortcut: no sound on Windows until 4b
+                        }
                         ui::separator(ui);
                         toggle = ui::icon_button(ui, ui::CHEVRON, "Make the bar small").clicked();
                     }
@@ -1899,6 +1954,46 @@ mod tests {
             o(ExitStatus::from_raw(9), 5, 9, false)
                 .unwrap_err()
                 .contains("signal")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ended_messages() {
+        use crate::winrec::GAVE_UP;
+        let s = Duration::from_secs;
+        let e = |end: Result<(), String>, bytes, up, stopped| {
+            ended(end, bytes, s(up), stopped, "a.mp4")
+        };
+        assert_eq!(e(Ok(()), 5, 9, true), Ok("Saved a.mp4".into()));
+        assert!(
+            e(Ok(()), 5, 9, false)
+                .unwrap()
+                .starts_with("Recording stopped")
+        );
+        // Nothing was written: too short if stopped early, else no video, a real error as it is.
+        assert_eq!(e(Ok(()), 0, 0, true), Err("Recording too short".into()));
+        assert_eq!(
+            e(Ok(()), 0, 9, true),
+            Err("No video arrived from the screen".into())
+        );
+        assert_eq!(
+            e(Ok(()), 0, 9, false),
+            Err("No video arrived from the screen".into())
+        );
+        assert_eq!(e(Err("boom".into()), 0, 9, true), Err("boom".into()));
+        assert_eq!(
+            e(Err(GAVE_UP.into()), 0, 9, true),
+            Err("No video arrived from the screen".into())
+        );
+        // An error after data was written keeps the file; the window gave up waiting: still saved.
+        assert_eq!(
+            e(Err("boom".into()), 5, 9, true),
+            Err("boom. a.mp4 keeps what was recorded before".into())
+        );
+        assert_eq!(
+            e(Err(GAVE_UP.into()), 5, 9, true),
+            Ok("Saved a.mp4, but the last second may be missing".into())
         );
     }
 

@@ -29,7 +29,6 @@ pub fn startup() {
 
 /// First of `names` present in `dir`. Only NotFound means absent: any other error (access denied, ...) fails
 /// closed. symlink_metadata: broken links count too; names are case-insensitive on Windows.
-#[allow(dead_code)] // first caller: winrec.rs (feat(record) commit)
 pub fn planted(dir: &Path, names: &[&'static str]) -> Option<&'static str> {
     names.iter().copied().find(|n| {
         !matches!(dir.join(n).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
@@ -98,6 +97,11 @@ pub fn capture() -> Result<Shot, CaptureError> {
         monitors: mons,
         logical: None,
         windows,
+        // The stitch's origin is a monitor corner of the desktop, always in i32 range.
+        origin: (
+            i32::try_from(origin.0).unwrap_or(0),
+            i32::try_from(origin.1).unwrap_or(0),
+        ),
     })
 }
 

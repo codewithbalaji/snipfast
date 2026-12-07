@@ -1,4 +1,4 @@
-//! The floating recording bar (Linux): where it goes, how big its window is, the dashed border around the recorded
+//! The floating recording bar (Linux and Windows): where it goes, how big its window is, the dashed border around the recorded
 //! area, and the few widgets the states share. The geometry is pure so it can be tested. The video process is an X11
 //! client (also under XWayland), because only an X11 window can be placed, kept on top and made click-through on GNOME.
 use crate::record::{Audio, bar_place};
@@ -54,13 +54,27 @@ impl Geo {
         }
     }
 
-    /// `mons` = the overlay's monitors (capture px, winit order). Their RandR twins are used only when the counts agree.
-    pub fn for_overlay(rect: PxRect, mon: MonRect, mons: &[MonRect]) -> Self {
-        let x = crate::platform::x11_monitors()
-            .ok()
-            .filter(|v| v.len() == mons.len());
-        let i = mons.iter().position(|m| *m == mon);
-        Self::new(rect, mon, x.zip(i).and_then(|(v, i)| v.get(i).copied()))
+    /// `mons` = the overlay's monitors (capture px, winit order). On Linux their RandR twins are used only when the
+    /// counts agree. `origin`: the desktop position of the image's top-left corner (`Shot::origin`).
+    pub fn for_overlay(rect: PxRect, mon: MonRect, mons: &[MonRect], origin: (i32, i32)) -> Self {
+        #[cfg(target_os = "linux")]
+        let x_mon = {
+            let x = crate::platform::x11_monitors()
+                .ok()
+                .filter(|v| v.len() == mons.len());
+            let i = mons.iter().position(|m| *m == mon);
+            x.zip(i).and_then(|(v, i)| v.get(i).copied())
+        };
+        // Windows: capture px are the window px, so there is no second view of the monitor.
+        #[cfg(not(target_os = "linux"))]
+        let x_mon = {
+            let _ = mons;
+            None
+        };
+        Geo {
+            origin,
+            ..Self::new(rect, mon, x_mon)
+        }
     }
 }
 

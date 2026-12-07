@@ -140,7 +140,6 @@ pub fn spawn_save_dialog() -> mpsc::Receiver<Option<PathBuf>> {
 }
 
 /// The save dialog for a recording (M6). Receives None if cancelled. `title` says what the file will hold.
-#[cfg(target_os = "linux")]
 pub fn spawn_video_dialog(title: &str) -> mpsc::Receiver<Option<PathBuf>> {
     let (tx, rx) = mpsc::channel();
     let title = title.to_owned();
