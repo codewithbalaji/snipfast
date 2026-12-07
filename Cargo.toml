@@ -1,6 +1,6 @@
 [package]
 name = "snipfast"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 # Highest rust-version among the locked dependencies (eframe/egui 0.38 need 1.95); not built with 1.95 itself.
 rust-version = "1.95"

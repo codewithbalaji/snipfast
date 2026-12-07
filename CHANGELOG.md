@@ -4,6 +4,8 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-07
+
 ### Added
 
 - **Settings card** (More > Settings, or Ctrl+,): theme (System, Light, Dark), copy each snip to the clipboard, the mode the hotkey and tray start, clipboard history, how long the clipboard is served, and on GNOME Wayland a Manage row that opens the permission card. Each control applies when you change it and writes only its own key.
@@ -17,7 +19,7 @@ All notable changes to SnipFast are listed here. The format follows [Keep a Chan
 - **SnipFast now writes `config.toml`, only from the Settings card.** It changes only the key you changed, keeps your comments, refuses links, other users' files, files over 64 KiB, invalid files and odd layouts, and writes a new file as 0600 in a 0700 folder. See `docs/configuration.md`.
 - The config file is read with a 64 KiB limit and only as a plain file (a link to a config in a dotfiles folder is still followed for reading, never for writing). Parse errors on stderr show the message and line number, not the line. A new config folder is 0700.
 - The daemon turns `default_mode = "window"` into Rectangle when Window is not allowed (clipboard history off on Wayland), instead of starting a snip that is then refused.
-- Not checked yet: GNOME's cursor-hidden mode and restore-token reuse after changing the cursor setting, Windows (CI compiles it only), keyboard use with a screen reader, Ctrl+, on non-US layouts.
+- Checked by hand on GNOME Wayland, including the hidden cursor. Not checked yet: Windows (CI compiles it only), keyboard use with a screen reader, Ctrl+, on non-US layouts.
 
 ## [0.1.1] - 2026-12-07
 
@@ -74,6 +76,7 @@ These milestones were development steps before the first release, moved here fro
 - **Milestone 4:** `--daemon` with tray icon and global hotkey (Linux).
 - **Milestones 1 to 3:** the main window, rectangle, window, freeform and full-desktop snips, the overlay over all monitors, and the annotation editor with Copy and Save.
 
-[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/codewithbalaji/snipfast/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/codewithbalaji/snipfast/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/codewithbalaji/snipfast/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/codewithbalaji/snipfast/releases/tag/v0.1.0
