@@ -1220,24 +1220,41 @@ pub fn ui(
     }
     crate::about::show(&ctx, &mut st.about, &cfg.hotkey);
     if st.confirm_close {
-        let r = egui::Modal::new(Id::unique("discard")).show(&ctx, |ui| {
-            ui.heading("Discard this snip?");
-            ui.label("It was not copied or saved.");
-            ui.horizontal(|ui| {
-                if ui.button("Discard").clicked() {
-                    st.discard_confirmed = true;
-                    if st.new_after_discard {
-                        (st.confirm_close, st.new_after_discard) = (false, false);
-                        action = EditorAction::New;
-                    } else {
-                        ctx.send_viewport_cmd(VC::Close);
+        let p = ui::pal(&ctx.global_style().visuals);
+        let r = egui::Modal::new(Id::unique("discard"))
+            .frame(crate::about::modal_frame(&ctx, p))
+            .show(&ctx, |ui| {
+                ui.set_width(320.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                crate::about::semibold(ui, "Discard this snip?", p);
+                ui.label(egui::RichText::new("It was not copied or saved.").color(p.text_dim));
+                ui.add_space(12.0);
+                // right_to_left: the first button added sits at the right edge
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::icon_text_button(
+                        ui,
+                        ui::ERASER,
+                        Some(p.accent),
+                        "Discard",
+                        "Discard the snip",
+                    )
+                    .clicked()
+                    {
+                        st.discard_confirmed = true;
+                        if st.new_after_discard {
+                            (st.confirm_close, st.new_after_discard) = (false, false);
+                            action = EditorAction::New;
+                        } else {
+                            ctx.send_viewport_cmd(VC::Close);
+                        }
                     }
-                }
-                if ui.button("Cancel").clicked() {
-                    (st.confirm_close, st.new_after_discard) = (false, false);
-                }
+                    if ui::icon_text_button(ui, ui::DISMISS, None, "Cancel", "Keep the snip (Esc)")
+                        .clicked()
+                    {
+                        (st.confirm_close, st.new_after_discard) = (false, false);
+                    }
+                });
             });
-        });
         if r.should_close() {
             (st.confirm_close, st.new_after_discard) = (false, false);
         }
