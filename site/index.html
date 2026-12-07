@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SnipFast: open source snipping tool for Linux</title>
-<meta name="description" content="SnipFast is a free, open source snipping tool for Linux (Wayland and X11). Snip, mark up, copy text with OCR and record your screen. Works offline.">
+<title>SnipFast: open source snipping tool for Linux and Windows</title>
+<meta name="description" content="SnipFast is a free, open source snipping tool for Linux (Wayland and X11) and Windows. Snip, mark up, copy text with OCR and record your screen. Works offline.">
 <link rel="canonical" href="https://snipfast.bkads.in/">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#E8590C" media="(prefers-color-scheme: light)">
@@ -14,16 +14,16 @@
 <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="SnipFast">
-<meta property="og:title" content="SnipFast: open source snipping tool for Linux">
-<meta property="og:description" content="Snip, mark up, copy text and record your screen on Linux. Works offline. Your screenshots stay on your computer.">
+<meta property="og:title" content="SnipFast: open source snipping tool for Linux and Windows">
+<meta property="og:description" content="Snip, mark up, copy text and record your screen on Linux and Windows. Works offline. Your screenshots stay on your computer.">
 <meta property="og:url" content="https://snipfast.bkads.in/">
 <meta property="og:image" content="https://snipfast.bkads.in/img/social-preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
 <meta property="og:image:alt" content="SnipFast logo and name with the text: open source snipping tool for Linux. Snip, annotate, copy text, record. Next to it, the SnipFast editor with an annotated screenshot.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="SnipFast: open source snipping tool for Linux">
-<meta name="twitter:description" content="Snip, mark up, copy text and record your screen on Linux. Works offline. Your screenshots stay on your computer.">
+<meta name="twitter:title" content="SnipFast: open source snipping tool for Linux and Windows">
+<meta name="twitter:description" content="Snip, mark up, copy text and record your screen on Linux and Windows. Works offline. Your screenshots stay on your computer.">
 <meta name="twitter:image" content="https://snipfast.bkads.in/img/social-preview.png">
 <meta name="twitter:image:alt" content="SnipFast logo and name with the text: open source snipping tool for Linux. Snip, annotate, copy text, record. Next to it, the SnipFast editor with an annotated screenshot.">
 <script type="application/ld+json">
@@ -31,10 +31,10 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "SnipFast",
-  "description": "A free, open source snipping tool and screen recorder for Linux on Wayland and X11, with annotation and OCR. It works offline.",
+  "description": "A free, open source snipping tool and screen recorder for Linux (Wayland and X11) and Windows, with annotation and OCR. It works offline.",
   "url": "https://snipfast.bkads.in/",
   "image": "https://snipfast.bkads.in/img/social-preview.png",
-  "operatingSystem": "Linux",
+  "operatingSystem": "Linux, Windows 10, Windows 11",
   "applicationCategory": "MultimediaApplication",
   "softwareVersion": "{{VERSION}}",
   "downloadUrl": "https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb",
@@ -63,14 +63,15 @@
 
 <main id="main">
 <section class="hero wrap">
-  <h1>A fast, open source <span class="hl">snipping tool</span> for Linux</h1>
+  <h1>A fast, open source <span class="hl">snipping tool</span> for Linux and Windows</h1>
   <p class="lead">Snip any part of your screen, mark it up, copy the text out of it or record it. Works offline. Your screenshots stay on your computer.</p>
   <p class="cta">
     <a class="btn primary" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast_{{VERSION}}_amd64.deb">Download .deb <small>Debian, Ubuntu · v{{VERSION}}</small></a>
     <a class="btn" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-linux-x86_64.tar.gz">Download .tar.gz <small>other Linux · v{{VERSION}}</small></a>
+    <a class="btn" href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-windows-x86_64.zip">Download .zip <small>Windows 10/11 · v{{VERSION}}</small></a>
     <a class="btn ghost" href="https://github.com/codewithbalaji/snipfast">View source on GitHub</a>
   </p>
-  <p class="note">Wayland and X11 · MIT licence · Windows: coming soon</p>
+  <p class="note">Linux (Wayland and X11) · Windows 10 (1703 or later) and 11, x64 · MIT licence</p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="img/screenshot-dark.png">
     <img class="shot" src="img/screenshot-light.png" width="1026" height="658" alt="The SnipFast editor showing a screenshot, the annotation toolbar and the Text tool">
@@ -82,9 +83,9 @@
   <div class="grid">
     <article><h3>Snip</h3><p>Capture an area, a window, a freeform shape or the whole screen. Add a delay of 0 to 30 seconds to catch a menu. The overlay covers every monitor.</p></article>
     <article><h3>Mark it up</h3><p>Pen, highlighter, eraser, rectangle, ellipse, line, arrow, crop, undo and redo. Copy the result or save it as PNG or JPG.</p></article>
-    <article><h3>Copy the text</h3><p>The Text tool finds the lines of text in a snip with tesseract OCR. Copy all of it, or click one line to copy just that line.</p></article>
-    <article><h3>Record</h3><p>Record an area or a screen to an MP4 file with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (not yet checked on real sound hardware). See where it runs below.</p></article>
-    <article><h3>Hotkey and tray</h3><p>Run <code>snipfast --daemon</code> for a tray icon and a global shortcut. The default is <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>.</p></article>
+    <article><h3>Copy the text</h3><p>The Text tool finds the lines of text in a snip, with tesseract on Linux and the OCR engine built into Windows. Copy all of it, or click one line to copy just that line.</p></article>
+    <article><h3>Record</h3><p>Record an area or a screen to an MP4 file with the mouse cursor, from a small floating bar. Microphone and system sound can be switched on in the bar (off by default).</p></article>
+    <article><h3>Hotkey and tray</h3><p>Run <code>snipfast --daemon</code> for a tray icon and a global shortcut. The default is <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd> on Linux and <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>PrtScn</kbd> on Windows.</p></article>
     <article><h3>Light and dark</h3><p>Follows your system theme, like this page.</p></article>
   </div>
 </section>
@@ -131,6 +132,11 @@ install -Dm755 snipfast-{{VERSION}}-linux-x86_64/snipfast ~/.local/bin/snipfast<
       <p>Keep the binary where only you can write.</p>
     </article>
     <article>
+      <h3>Windows 10 and 11</h3>
+      <p>Download the <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/snipfast-{{VERSION}}-windows-x86_64.zip">.zip</a>, unzip it into its own folder and run <code>snipfast.exe</code>. Nothing else to install.</p>
+      <p>The exe is not signed yet, so SmartScreen may warn: check the file first (below).</p>
+    </article>
+    <article>
       <h3>From source</h3>
       <pre><code>cargo build --release</code></pre>
       <p>Needs Rust 1.95 or newer. The binary is <code>target/release/snipfast</code>.</p>
@@ -139,8 +145,8 @@ install -Dm755 snipfast-{{VERSION}}-linux-x86_64/snipfast ~/.local/bin/snipfast<
       <h3>Optional extras</h3>
       <p>A missing one only turns off its feature.</p>
       <ul>
-        <li>Copy text: <code>tesseract-ocr</code></li>
-        <li>Recording: the GStreamer packages listed in the <a href="https://github.com/codewithbalaji/snipfast#install">README</a></li>
+        <li>Copy text on Linux: <code>tesseract-ocr</code></li>
+        <li>Recording on Linux: the GStreamer packages listed in the <a href="https://github.com/codewithbalaji/snipfast#install">README</a></li>
       </ul>
     </article>
   </div>
@@ -148,6 +154,8 @@ install -Dm755 snipfast-{{VERSION}}-linux-x86_64/snipfast ~/.local/bin/snipfast<
   <p>Compare it with the <a href="https://github.com/codewithbalaji/snipfast/releases/download/v{{VERSION}}/SHA256SUMS">SHA256SUMS</a> file, or verify the build provenance with the GitHub CLI.</p>
   <pre><code>sha256sum -c --ignore-missing SHA256SUMS
 gh attestation verify snipfast_{{VERSION}}_amd64.deb -R codewithbalaji/snipfast</code></pre>
+  <p>On Windows, in PowerShell:</p>
+  <pre><code>Get-FileHash -Algorithm SHA256 snipfast-{{VERSION}}-windows-x86_64.zip</code></pre>
 </section>
 
 <section class="wrap" aria-labelledby="runs-h">
@@ -156,7 +164,7 @@ gh attestation verify snipfast_{{VERSION}}_amd64.deb -R codewithbalaji/snipfast<
     <li>Tested on GNOME (Wayland) and on X11.</li>
     <li>KDE is not checked yet.</li>
     <li>Recording on X11 and on several monitors is not fully verified. <a href="https://github.com/codewithbalaji/snipfast/blob/main/docs/limitations.md">Known limits</a>.</li>
-    <li>Windows: coming soon. <a href="https://github.com/codewithbalaji/snipfast">Watch the repo</a> for releases.</li>
+    <li>Windows 11 tested (snips, text, tray, recording with sound). Windows 10, several monitors and HDR are not checked yet.</li>
   </ul>
 </section>
 
@@ -166,6 +174,7 @@ gh attestation verify snipfast_{{VERSION}}_amd64.deb -R codewithbalaji/snipfast<
   <details><summary>Does it work on Wayland?</summary><p>Yes. It uses the desktop portals on Wayland (tested on GNOME) and RandR on X11.</p></details>
   <details><summary>Does it upload anything?</summary><p>No. SnipFast has no network code. The only links it opens are the source and author links in About, in your own browser, when you click them.</p></details>
   <details><summary>How do I copy text from a screenshot on Linux?</summary><p>Install <code>tesseract-ocr</code>, take a snip and choose the Text tool. SnipFast boxes each line of text. Click a line to copy it, or copy all of it. English only for now.</p></details>
+  <details><summary>Does it work on Windows?</summary><p>Yes, on Windows 10 (version 1703 or later) and 11, x64: snips, mark-up, copy text, the tray and hotkey, and screen recording with sound. Unzip and run, no installer.</p></details>
   <details><summary>How do I record my screen on Linux?</summary><p>Install the GStreamer packages from the README, switch SnipFast to Video, drag an area (or press Full) and press Start. The result is an MP4 file with the mouse cursor, and with sound if you switched it on in the bar.</p></details>
 </section>
 </main>

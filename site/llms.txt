@@ -1,13 +1,13 @@
 # SnipFast
 
-> SnipFast is a free, open source (MIT) snipping tool and screen recorder for Linux on Wayland and X11, written in Rust with egui. Snip an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR (system tesseract), or record the screen to MP4 (system GStreamer). It has no network code, no telemetry and no logs. Windows support is coming soon.
+> SnipFast is a free, open source (MIT) snipping tool and screen recorder for Linux (Wayland and X11) and Windows 10/11, written in Rust with egui. Snip an area, a window, a freeform shape or the whole screen, annotate it, copy the text out of it with OCR (tesseract on Linux, the built-in Windows OCR engine on Windows), or record the screen to MP4 (GStreamer on Linux, Windows screen capture and Media Foundation on Windows). It has no network code, no telemetry and no logs.
 
 Key facts:
 
-- Platforms: Linux (GNOME Wayland and X11 tested; KDE not checked yet). Windows: coming soon.
-- Install: `.deb` for Debian and Ubuntu, `.tar.gz` for other Linux, or build from source with `cargo build --release`.
-- Global hotkey Super+Shift+S and a tray icon (`snipfast --daemon`).
-- Recording: microphone and system sound can be switched on in the bar (off by default; not checked on real hardware yet).
+- Platforms: Linux (GNOME Wayland and X11 tested; KDE not checked yet) and Windows 10 (1703 or later) / 11, x64 (Windows 11 tested).
+- Install: `.deb` for Debian and Ubuntu, `.tar.gz` for other Linux, `.zip` for Windows, or build from source with `cargo build --release`.
+- Global hotkey (Super+Shift+S on Linux, Ctrl+Shift+PrtScn on Windows) and a tray icon (`snipfast --daemon`).
+- Recording: microphone and system sound can be switched on in the bar (off by default).
 - Measured on one GNOME laptop: about 15 MiB release binary, about 110 MB RAM with the main window open, about 0.85 s cold start to the capture overlay.
 
 ## Docs
