@@ -1,4 +1,4 @@
-# Tray, hotkey and autostart (Linux)
+# Tray, hotkey and autostart
 
 `snipfast --daemon` is a small resident process with no window. Pressing the hotkey, a left click on the tray icon, or the menu entry "New snip" starts `snipfast --capture --mode <default_mode>` as a separate process. Quit in the tray menu stops the daemon.
 
@@ -16,11 +16,13 @@
 
 Window and Full screen are not in the menu on purpose (see [privacy](privacy.md#daemon)). The menu never reads `config.toml` and never changes anything; settings are changed in the Settings card. `snipfast --settings` takes no other arguments. Submenus and the click behaviour (a left click may open the menu instead of starting a snip, with New snip as its first entry) are **not verified on GNOME's AppIndicator**.
 
+## Linux
+
 Only one daemon runs at a time: a second `snipfast --daemon` prints "already running" and exits 0. On Linux, opening SnipFast from the app grid (or `snipfast` with no arguments) also starts the daemon if it is not running, so the tray icon and hotkey stay after you close the window (Quit in the tray stops it). Autostart is only needed to have them from login.
 
 Run it with the absolute path of the binary, and keep the binary somewhere only you can write (for example `~/.local/bin`).
 
-## One-time setup on GNOME Wayland
+### One-time setup on GNOME Wayland
 
 Tested on GNOME 50 only; KDE is not checked.
 
@@ -41,11 +43,11 @@ Tested on GNOME 50 only; KDE is not checked.
 3. Start `snipfast --daemon`. The first time, GNOME shows a dialog for the shortcut "Take a screenshot" with the suggested key (Super+Shift+S). Accept it or pick another key; GNOME remembers the choice. The `hotkey` config value is only a suggestion on Wayland.
 4. The tray icon needs an AppIndicator extension on GNOME (Ubuntu has it). Without it, stderr says "no tray host yet; the icon appears when one starts", the hotkey works, and the icon shows up if the extension starts later (for example right after login). The daemon only says "the tray could not start" when the tray service itself fails (for example no session bus).
 
-## X11
+### X11
 
 There is no dialog: the daemon grabs the key itself (`hotkey`, default Super+Shift+S; Ctrl = Control, Alt = Mod1 and Super = Mod4 are assumed, as on a standard layout). If another program holds the key, stderr says so and only the tray remains.
 
-## Good to know
+### Good to know
 
 - **Do not use a custom shortcut and the daemon on the same key**: both would fire and you would get two overlays. Pick one. `hotkey = ""` turns the daemon's hotkey off (tray only). An invalid config also turns the default hotkey back on, and an invalid `hotkey` value falls back to the default with a message.
 - **Held key:** a trigger fires only after one second without another trigger, so holding the key (autorepeat) gives one snip. At most three snips started by the daemon may be alive at once (a snip lingers while it serves the clipboard), and at most three main or Settings windows started from the tray; one more prints a line on stderr and does nothing. A flood of tray or portal events keeps the quiet period running, so it can only keep the hotkey from firing, nothing more.
@@ -55,7 +57,7 @@ There is no dialog: the daemon grabs the key itself (`hotkey`, default Super+Shi
 - **Stopping:** tray Quit, or `pkill -u "$USER" -f -- '(^|/)snipfast --daemon$'`. Snips that are already open keep running.
 - **Updating the binary** while the daemon runs is fine: the next trigger starts the new file at the same path.
 
-## Autostart
+### Autostart
 
 Create `~/.config/autostart/io.github.codewithbalaji.SnipFast.desktop` (mode 0644). Use exactly this file name, the same as the app id: GNOME starts autostart entries in a systemd scope named after the file, and the portal takes the app id from that scope, so a different name would not match the permission from step 2. Use the absolute path and the quoting rule above:
 
@@ -69,7 +71,7 @@ Terminal=false
 
 The application `.desktop` file has `Exec=` with no arguments (it opens the main window); `--daemon` appears only in the autostart file. **Autostart is not verified**: logging out and in with this file, whether the app id then matches, whether a hotkey snip captures, and whether the tray icon is there (the tray waits for the AppIndicator watcher, see step 4).
 
-## A keyboard shortcut without the daemon
+### A keyboard shortcut without the daemon
 
 Alternatively bind `snipfast --capture` to a key with the desktop's own shortcut settings, and do not run the daemon on the same key. Use the absolute path of the binary.
 
@@ -77,3 +79,23 @@ Alternatively bind `snipfast --capture` to a key with the desktop's own shortcut
 - **KDE Plasma:** System Settings, Keyboard, Shortcuts, Add New, Command or Script. Command `/home/you/path/to/snipfast --capture`, then set the shortcut on the new entry.
 
 If the overlay does not react to keys until you click it, that is the compositor's focus handling; the mouse always works.
+
+## Windows
+
+Windows 10 version 1703 or later, or Windows 11, x64. The tray menu is the table above, with **Record screen greyed** (recording is not there yet on Windows).
+
+- **Starting it.** Opening SnipFast (a pinned `snipfast.exe`, a shortcut or a double-click) opens the main window and starts the daemon if none is running, so the tray icon and hotkey stay after you close the window. You can also run `snipfast --daemon`: it has no console and no window. To pin SnipFast, pin the exe or a shortcut to it from Explorer's right-click menu. On Windows 11 the icon may sit in the overflow ("^") next to the clock; drag it out to keep it visible.
+- **The hotkey is Ctrl+Shift+Print by default.** Plain Print Screen and the Win+Shift+S family stay with Windows' Snipping Tool; SnipFast does not take them (Windows reserves them). With no Print Screen key, set `hotkey = "Alt+Shift+S"` in `%APPDATA%\snipfast\config.toml` (see [configuration](configuration.md)), then choose Quit in the tray menu and open SnipFast again. `Win` is accepted as another name for `Super`. Whether the hotkey arrives while every kind of window is in front (for example an elevated program) is **not verified**.
+- **A taken key.** If another program already holds the key, the daemon has no hotkey, the tray icon's tooltip says "hotkey off ... is taken by another program", and the tray still works. A key pressed while the tray menu is open is ignored.
+- **A left click on the tray icon starts a snip** (New snip); a right click opens the menu. A held key gives one snip.
+- **One daemon per user.** It holds an empty lock file, `%LOCALAPPDATA%\snipfast\daemon.lock`, and a second `snipfast --daemon` returns at once. The lock relies on the default access rights of your profile folder, which are not checked: another account that can write there could hold the lock, and your daemon would then behave as if one were running. Do not create folders directly under `C:\` for SnipFast (see Autostart on Windows).
+- **No console.** `--daemon` never attaches to a console, so its messages ("already running", a taken hotkey) are not shown; the hotkey state is in the tooltip. Redirecting its stderr to a file (`2> file`): **not verified**.
+- **Stopping it:** Quit in the tray menu removes the icon at once; snips that are already open keep running. If you end the process in Task Manager, Windows may leave a ghost icon until you move the mouse over it.
+
+### Autostart on Windows
+
+Press Win+R, enter `shell:startup`, then New > Shortcut with the target `"C:\Users\you\AppData\Local\Programs\SnipFast\snipfast.exe" --daemon` (use your own path). **Keep the exe in a folder that only you can write to.** The daemon starts that exe again on every trigger, so whoever can replace the file runs code as you. Check with `icacls "<folder>"`: only you, SYSTEM and Administrators should have W, M or F. A folder directly under `C:\` is not suitable: Authenticated Users can usually change files there. To turn it off, delete the shortcut or use Task Manager > Startup apps. SnipFast has no autostart switch of its own.
+
+### Not verified on Windows
+
+Ctrl+Shift+Print delivery with each kind of foreground window, Explorer restarting (the icon should come back), fast user switching (the lock is per user), sign-out and sign-in autostart, the icon at 100%, 125% and 150% scaling in light and dark mode, the keyboard route into the tray menu (Win+B, arrows, Enter, Shift+F10), the idle memory and CPU use, and what a program at a lower integrity level can do to the tray window (see [privacy](privacy.md#daemon)).
