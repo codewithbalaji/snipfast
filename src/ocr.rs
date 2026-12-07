@@ -55,9 +55,12 @@ pub fn recognize(img: &RgbaImage, origin: [u32; 2], job: &Job) -> Result<Vec<Lin
     read(img, origin, job)
 }
 
+/// Tooltip and error where there is no text recognition yet (the Text tool is disabled there).
+pub const SOON: &str = "Text recognition is coming soon on Windows";
+
 #[cfg(not(target_os = "linux"))]
 fn read(_: &RgbaImage, _: [u32; 2], _: &Job) -> Result<Vec<Line>, String> {
-    Err("Text recognition is coming soon on Windows".into())
+    Err(SOON.into())
 }
 
 #[cfg(target_os = "linux")]

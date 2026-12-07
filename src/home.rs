@@ -1,6 +1,7 @@
 //! The main window (screen-1): New, the photo/video toggle, a shape and a delay dropdown. Also the New controls
 //! the editor reuses.
 use crate::Mode;
+use crate::ocr;
 use crate::ui::{self, Icon};
 use eframe::egui::{self, Key, Layout, Modifiers};
 
@@ -196,7 +197,12 @@ pub fn ui(
                 new = new_controls(ui, &mut st.mode, &mut st.delay, window, true);
                 ui::separator(ui);
                 ui.add_enabled(false, |ui: &mut egui::Ui| {
-                    ui::icon_button(ui, ui::TEXT_ACTIONS, "Text actions: open a snip first")
+                    let tip = if cfg!(target_os = "linux") {
+                        "Text actions: open a snip first"
+                    } else {
+                        ocr::SOON
+                    };
+                    ui::icon_button(ui, ui::TEXT_ACTIONS, tip)
                 });
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui::icon_menu_button(ui, ui::MORE, "More", |ui| {

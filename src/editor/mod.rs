@@ -905,7 +905,14 @@ fn bar_centre(st: &mut EditorState, ui: &mut egui::Ui, bar: &mut Bar) {
         return; // text, undo and redo are off in crop mode
     }
     let text = st.tool == Tool::Text;
-    if ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, "Text actions").clicked() && !text {
+    let ocr_ok = cfg!(target_os = "linux");
+    let tip = if ocr_ok { "Text actions" } else { ocr::SOON };
+    let r = ui
+        .add_enabled_ui(ocr_ok, |ui| {
+            ui::tool_button(ui, ui::TEXT_ACTIONS, None, text, false, tip)
+        })
+        .inner;
+    if r.clicked() && !text {
         st.tool = Tool::Text;
         tool_changed(st, Tool::Crop); // any change: clears the draft and shows the text summary
     }
